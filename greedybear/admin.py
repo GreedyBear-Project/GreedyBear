@@ -17,10 +17,12 @@ from greedybear.models import (
     Credential,
     DashboardConfig,
     EventStatus,
+    ExtractionRun,
     FireHolList,
     Honeypot,
     HoneypotPayload,
     MassScanner,
+    PayloadObservation,
     RawEvent,
     Sensor,
     Statistics,
@@ -374,6 +376,45 @@ class EventStatusAdmin(GreedyBearModelAdmin):
         return False
 
 
+@admin.register(ExtractionRun)
+class ExtractionRunAdmin(GreedyBearModelAdmin):
+    list_display = [
+        "id",
+        "job_name",
+        "source",
+        "window_start",
+        "window_end",
+        "status",
+        "ioc_count",
+        "last_error",
+        "created_at",
+        "finished_at",
+    ]
+    list_filter = ["job_name", "status"]
+    readonly_fields = [
+        "job_name",
+        "source",
+        "window_start",
+        "window_end",
+        "status",
+        "ioc_count",
+        "last_error",
+        "created_at",
+        "finished_at",
+    ]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        # The latest run of a job holds its watermark: deleting it would extract
+        # that window again and count its IOCs twice. The cleanup job removes old runs.
+        return False
+
+
 @admin.register(RawEvent)
 class RawEventAdmin(GreedyBearModelAdmin):
     list_display = [
@@ -437,6 +478,20 @@ class RawEventAdmin(GreedyBearModelAdmin):
         )
 
 
+class PayloadObservationInline(admin.TabularInline):
+    model = PayloadObservation
+    fields = ["sensor", "locator", "mtime"]
+    readonly_fields = fields
+    extra = 0
+    can_delete = False
+
+    def has_add_permission(self, request, obj=None) -> bool:
+        return False
+
+    def has_delete_permission(self, request, obj=None) -> bool:
+        return False
+
+
 @admin.register(HoneypotPayload)
 class HoneypotPayloadAdmin(GreedyBearModelAdmin):
     list_display = [
@@ -449,6 +504,7 @@ class HoneypotPayloadAdmin(GreedyBearModelAdmin):
     list_filter = ["source_honeypots", "mime_type"]
     readonly_fields = ["payload_file"]
     raw_id_fields = ["iocs", "cowrie_sessions"]
+    inlines = [PayloadObservationInline]
 
     @admin.display(description="Source Honeypots")
     def get_source_honeypots(self, obj):

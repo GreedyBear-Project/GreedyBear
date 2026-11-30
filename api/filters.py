@@ -1,10 +1,10 @@
 from datetime import date, timedelta
 
 import django_filters
-from django.db.models import Count, QuerySet
+from django.db.models import Count, Q, QuerySet
 from django.utils import timezone
 
-from greedybear.models import IOC
+from greedybear.models import IOC, HoneypotPayload
 
 
 class FeedsFilterSet(django_filters.FilterSet):
@@ -13,8 +13,6 @@ class FeedsFilterSet(django_filters.FilterSet):
     min_expected_interactions = django_filters.NumberFilter(field_name="expected_interactions", lookup_expr="gte")
     start_date = django_filters.DateFilter(field_name="last_seen", lookup_expr="gte")
     end_date = django_filters.DateFilter(method="filter_end_date")
-    tag_key = django_filters.CharFilter(field_name="tags__key", lookup_expr="iexact")
-    tag_value = django_filters.CharFilter(field_name="tags__value", lookup_expr="icontains")
 
     attack_type = django_filters.CharFilter(method="filter_attack_type")
     ioc_type = django_filters.CharFilter(method="filter_ioc_type")
@@ -30,7 +28,17 @@ class FeedsFilterSet(django_filters.FilterSet):
 
     class Meta:
         model = IOC
-        fields = []  # all filters are declared explicitly above
+        fields = []
+
+    def filter_queryset(self, queryset: QuerySet) -> QuerySet:
+        """Apply both tag lookups in one join so they match the same tag."""
+        queryset = super().filter_queryset(queryset)
+        tag_filters = {}
+        if key := self.data.get("tag_key"):
+            tag_filters["tags__key__iexact"] = key
+        if value := self.data.get("tag_value"):
+            tag_filters["tags__value__icontains"] = value
+        return queryset.filter(**tag_filters) if tag_filters else queryset
 
     def filter_attack_type(self, queryset: QuerySet, name: str, value: str) -> QuerySet:
         if value and value != "all":
@@ -90,3 +98,24 @@ class FeedsFilterSet(django_filters.FilterSet):
             return queryset
         cutoff = timezone.now() - timedelta(days=int(value))
         return queryset.filter(last_seen__gte=cutoff)
+
+
+class HoneypotPayloadFilterSet(django_filters.FilterSet):
+    """Filter payloads by hash (SHA256, SHA1 or MD5 substring), honeypot name and MIME type."""
+
+    search = django_filters.CharFilter(method="filter_hash")
+    honeypot = django_filters.CharFilter(
+        field_name="source_honeypots__name",
+        lookup_expr="iexact",
+    )
+    mime_type = django_filters.CharFilter(
+        field_name="mime_type",
+        lookup_expr="iexact",
+    )
+
+    def filter_hash(self, queryset: QuerySet, name: str, value: str) -> QuerySet:
+        return queryset.filter(Q(sha256__icontains=value) | Q(sha1__icontains=value) | Q(md5__icontains=value))
+
+    class Meta:
+        model = HoneypotPayload
+        fields = ["search", "honeypot", "mime_type"]
