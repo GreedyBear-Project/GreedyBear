@@ -1,4 +1,7 @@
+from datetime import datetime
 from unittest.mock import patch
+
+from django.test import override_settings
 
 from greedybear.cronjobs.exceptions import ElasticServerDownError
 
@@ -48,6 +51,20 @@ class TestExtractAllTrainingTrigger(CustomTestCase):
             extract_all()
 
         mock_train.assert_not_called()
+
+    @patch("greedybear.tasks.extract_honeypot_payloads")
+    @patch("greedybear.tasks.train_and_update")
+    @patch("greedybear.cronjobs.extraction.pipeline.datetime", wraps=datetime)
+    @override_settings(ELASTIC_CLIENT=None)
+    def test_without_elasticsearch_extraction_only_fetches_payloads(self, mock_datetime, mock_train, mock_payload):
+        from greedybear.tasks import extract_all
+
+        mock_datetime.now.return_value = datetime(2025, 1, 10, 0, 3)
+
+        extract_all()
+
+        mock_train.assert_not_called()
+        mock_payload.assert_called_once()
 
 
 class TestTasks(CustomTestCase):

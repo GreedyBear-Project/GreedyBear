@@ -292,15 +292,15 @@ class TestExtractionWatermark(ExtractionTestCase):
         self.assertTrue(pipeline.day_completed)
         self.assertEqual(self._watermark(), datetime(2025, 1, 10, 0, 0))
 
-    def test_without_elasticsearch_day_is_completed_by_first_run_after_midnight(self, mock_factory, mock_scores):
+    def test_without_elasticsearch_extraction_does_not_complete_the_day(self, mock_factory, mock_scores):
         pipeline = self._create_pipeline()
         pipeline.elastic_repo.is_available = False
 
-        self._execute(pipeline, datetime(2025, 1, 10, 0, 3))
-        self.assertTrue(pipeline.day_completed)
+        result = self._execute(pipeline, datetime(2025, 1, 10, 0, 3))
 
-        self._execute(pipeline, datetime(2025, 1, 10, 0, 13))
+        self.assertEqual(result, 0)
         self.assertFalse(pipeline.day_completed)
+        pipeline.elastic_repo.search.assert_not_called()
 
     def test_run_with_empty_window_does_not_keep_day_completed_of_previous_run(self, mock_factory, mock_scores):
         self._mock_strategies(mock_factory)
