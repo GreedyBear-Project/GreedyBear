@@ -4,8 +4,7 @@ from datetime import datetime, time
 
 from django.db import transaction
 
-from greedybear.cache import Cache, invalidate_ioc_cache
-from greedybear.consts import API_CACHE_ALIAS, TRENDING_FEEDS_DATA_VERSION_KEY
+from greedybear.cache import invalidate_ioc_cache, invalidate_trending_cache
 from greedybear.cronjobs.exceptions import RecoverableError
 from greedybear.cronjobs.extraction.bucket_updater import BucketUpdater
 from greedybear.cronjobs.extraction.hit import Hit, InvalidHitError
@@ -251,4 +250,4 @@ class ExtractionPipeline:
 
         if bucket_updater.total_update_count > 0:
             self.log.info("Invalidating feeds trending cache")
-            Cache(API_CACHE_ALIAS).bump_data_version(TRENDING_FEEDS_DATA_VERSION_KEY)
+            invalidate_trending_cache()
