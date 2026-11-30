@@ -28,6 +28,7 @@ def setup_schedules():
         None: This function is called for its side effects on the database.
     """
     extraction_interval = settings.EXTRACTION_INTERVAL
+    ack_failure_kwargs = "{'q_options': {'ack_failure': True}}"
 
     schedules = [
         # Extraction: Every EXTRACTION_INTERVAL minutes
@@ -35,7 +36,7 @@ def setup_schedules():
             "name": "extract_all",
             "func": "greedybear.tasks.extract_all",
             "cron": f"*/{extraction_interval} * * * *",
-            "kwargs": "{'q_options': {'ack_failure': True}}",
+            "kwargs": ack_failure_kwargs,
         },
         # Monitor Honeypots: Hourly at :07
         {
@@ -140,6 +141,17 @@ def setup_schedules():
             "cron": "37 * * * *",
         },
     ]
+
+    if settings.ELASTIC_CLIENT is None:
+        # Without an extraction watermark, a daily job owns training.
+        schedules.append(
+            {
+                "name": "train_and_update",
+                "func": "greedybear.tasks.train_and_update",
+                "cron": "0 0 * * *",
+                "kwargs": ack_failure_kwargs,
+            }
+        )
 
     # create or update schedules
     for job in schedules:

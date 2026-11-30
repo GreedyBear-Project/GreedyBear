@@ -92,14 +92,11 @@ class ExtractionPipeline:
             RecoverableError: If a chunk could not be processed for a reason worth retrying.
         """
         self.day_completed = False
-        now = datetime.now()
-
         if not self.elastic_repo.is_available:
-            # Nothing to extract and no watermark to follow. Training still
-            # has to happen daily, so it falls back to the first run after midnight.
-            self.day_completed = now.hour == 0 and now.minute < EXTRACTION_INTERVAL
+            # The standalone daily schedule handles training without Elasticsearch.
             return 0
 
+        now = datetime.now()
         window_start, window_end = self._extraction_window(now)
         if window_start >= window_end:
             self.log.info(f"Nothing to extract, data up to {window_start} was already extracted")
