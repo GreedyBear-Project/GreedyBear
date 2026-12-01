@@ -75,8 +75,8 @@ const useDashboardStore = create(
        *
        * Fetches the global dashboard config from the backend.
        * - If a record exists: apply it to the store.
-       * - If the server returns null (no saved record): stay on current
-       *   state (defaults or whatever localStorage holds).
+       * - If the server returns null (no saved record): replace any cached
+       *   layout with the built-in defaults.
        * - On network/auth error: silently stay on current state.
        *
        * Guards against redundant fetches with `serverSynced`.
@@ -92,9 +92,14 @@ const useDashboardStore = create(
 
           const { layout } = resp.data;
 
-          if (
-            layout !== null &&
-            layout !== undefined &&
+          if (layout === null) {
+            set({
+              widgetConfigs: WIDGET_CONFIGS,
+              layouts: DASHBOARD_LAYOUTS,
+              isDirty: false,
+              serverSynced: true,
+            });
+          } else if (
             typeof layout === "object" &&
             Array.isArray(layout.widgetConfigs) &&
             layout.layouts
@@ -108,8 +113,7 @@ const useDashboardStore = create(
               serverSynced: true,
             }));
           } else {
-            // keep defaults, mark as synced so we
-            // don't keep hitting the server on every re-render.
+            // Preserve the cached layout if the response is malformed.
             set({ serverSynced: true });
           }
         } catch (err) {

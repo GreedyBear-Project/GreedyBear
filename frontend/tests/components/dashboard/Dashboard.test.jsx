@@ -1,8 +1,10 @@
 import React from "react";
 import "@testing-library/jest-dom";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { BrowserRouter } from "react-router-dom";
+import axios from "axios";
 import Dashboard from "../../../src/components/dashboard/Dashboard";
+import useDashboardStore from "../../../src/stores/useDashboardStore";
 
 vi.mock("axios");
 
@@ -79,5 +81,43 @@ describe("Dashboard component", () => {
     expect(screen.getByText("Widget failed to render.")).toBeInTheDocument();
     expect(screen.getByText("Feeds: Sources")).toBeInTheDocument();
     expect(screen.getByText("Attack Origins: World Map")).toBeInTheDocument();
+  });
+
+  test("restores default widgets when a returning user's saved layout was deleted", async () => {
+    const storageKey = "greedybear-dashboard-config";
+    localStorage.setItem(
+      storageKey,
+      JSON.stringify({
+        state: {
+          widgetConfigs: [{ type: "FeedsTypesChart", id: "FeedsTypesChart" }],
+          layouts: { lg: [{ i: "FeedsTypesChart", x: 0, y: 0, w: 6, h: 9 }] },
+        },
+        version: 0,
+      }),
+    );
+    await useDashboardStore.persist.rehydrate();
+    let finishRequest;
+    axios.get.mockImplementationOnce(
+      () => new Promise((resolve) => (finishRequest = resolve)),
+    );
+
+    const { unmount } = render(
+      <BrowserRouter>
+        <Dashboard />
+      </BrowserRouter>,
+    );
+
+    try {
+      expect(screen.getByText("Feeds: Types")).toBeInTheDocument();
+      expect(screen.queryByText("Feeds: Sources")).not.toBeInTheDocument();
+
+      await act(async () => finishRequest({ data: { layout: null } }));
+
+      expect(screen.getByText("Feeds: Sources")).toBeInTheDocument();
+    } finally {
+      unmount();
+      useDashboardStore.setState(useDashboardStore.getInitialState());
+      localStorage.removeItem(storageKey);
+    }
   });
 });
