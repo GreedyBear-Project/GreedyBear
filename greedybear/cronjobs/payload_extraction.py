@@ -3,6 +3,7 @@
 
 from dataclasses import dataclass, field
 from datetime import datetime
+from enum import Enum
 from pathlib import Path
 
 import requests
@@ -15,6 +16,15 @@ from greedybear.cronjobs.http_client import HttpClient
 from greedybear.cronjobs.repositories import ExtractionRunRepository, PayloadRepository, SensorRepository
 from greedybear.models import ExtractionJobName, ExtractionRunStatus, HoneypotPayload, PayloadObservation, Sensor
 from greedybear.utils import get_catch_up_window, split_time_window
+
+
+class _DownloadStatus(Enum):
+    """Outcome of attempting to download and store a single payload."""
+
+    DOWNLOADED = "downloaded"
+    SKIPPED = "skipped"
+    FAILED = "failed"
+    SOURCE_UNREACHABLE = "source_unreachable"
 
 
 @dataclass(frozen=True)
@@ -56,8 +66,9 @@ class PayloadExtractionJob(Cronjob):
     4. Checks quarantine disk usage against MAX_QUARANTINE_SIZE_GB before downloading.
     5. Downloads new payload files via ``/api/v1/payloads/download/{locator}``
        and saves them via QuarantineStorage.
-    6. Records metadata-only rows for any payload left undownloaded once the
-       quota is reached, so it is not lost with the extraction window.
+    6. Records metadata-only rows for any payload left undownloaded when the
+       quota is reached or a download fails, so it is not lost with the
+       extraction window.
     7. Links every payload it records, downloaded or not, to the Cowrie sessions
        and attacker IOCs that already transferred a file with the same SHA256.
 
@@ -254,11 +265,18 @@ class PayloadExtractionJob(Cronjob):
                 # Record what we did not get to. Every payload shows up in exactly
                 # one /recent window, so dropping the rest of the batch here would
                 # lose these files permanently.
-                deferred_count = self._store_metadata_only(new_payloads[index:], source)
+                deferred_count += self._store_metadata_only(new_payloads[index:], source)
                 break
 
-            if self._download_and_store(client, source, payload_meta):
+            status = self._download_and_store(client, source, payload_meta)
+            if status is _DownloadStatus.DOWNLOADED:
                 downloaded += 1
+            elif status is _DownloadStatus.SOURCE_UNREACHABLE:
+                self.log.warning(f"Source {source} unreachable during download. Storing remaining payload(s) as metadata only.")
+                deferred_count += self._store_metadata_only(new_payloads[index:], source)
+                break
+            elif status is _DownloadStatus.FAILED:
+                deferred_count += self._store_metadata_only([payload_meta], source)
             else:
                 skipped_count += 1
 
@@ -357,10 +375,10 @@ class PayloadExtractionJob(Cronjob):
         """
         Persist metadata-only rows for payloads that were not downloaded.
 
-        Called when the quarantine quota is exhausted mid-batch. The row leaves
-        ``payload_file`` empty to mark the payload as not yet downloaded, and its
-        observation keeps the locator, which is the only handle the file can be
-        fetched with later.
+        Called when the quarantine quota is exhausted mid-batch or when a
+        download fails. The row leaves ``payload_file`` empty to mark the
+        payload as not yet downloaded, and its observation keeps the locator,
+        which is the only handle the file can be fetched with later.
 
         Each row is linked to the Cowrie sessions and attacker IOCs that already
         transferred the same file, exactly as a downloaded payload would be. The
@@ -405,7 +423,7 @@ class PayloadExtractionJob(Cronjob):
             self.log.info(f"Stored metadata for {stored} payload(s) from {source} that were not downloaded.")
         return stored
 
-    def _download_and_store(self, client: HttpClient, source: PayloadSource, payload_meta: dict) -> bool:
+    def _download_and_store(self, client: HttpClient, source: PayloadSource, payload_meta: dict) -> _DownloadStatus:
         """
         Download a single payload file, create its database record (or upgrade
         an existing hash-only stub with the real file), record the payload
@@ -418,7 +436,7 @@ class PayloadExtractionJob(Cronjob):
             payload_meta: Dict with at least 'sha256' and 'locator' keys.
 
         Returns:
-            bool: True if download and storage succeeded, False otherwise.
+            _DownloadStatus: Outcome of the download attempt.
         """
         # Lower-cased like in _deduplicate, so the stored row and the quarantine
         # filename always use the same case as every other writer.
@@ -427,18 +445,20 @@ class PayloadExtractionJob(Cronjob):
 
         if not locator:
             self.log.warning(f"Payload {sha256[:12]}… has no locator, skipping.")
-            return False
+            return _DownloadStatus.SKIPPED
 
         download_url = f"{source.url.rstrip('/')}/api/v1/payloads/download/{locator}"
         headers = self._build_auth_headers(source)
 
         try:
             response = client.get(download_url, timeout=self.DOWNLOAD_TIMEOUT, headers=headers, verify=False)
+            file_content = response.content
+        except (requests.ConnectionError, requests.Timeout):
+            self.log.exception(f"Failed to download payload {sha256[:12]}… from {source}")
+            return _DownloadStatus.SOURCE_UNREACHABLE
         except requests.RequestException:
             self.log.exception(f"Failed to download payload {sha256[:12]}… from {source}")
-            return False
-
-        file_content = response.content
+            return _DownloadStatus.FAILED
 
         # Create the database record, or upgrade an existing hash-only stub with
         # the real file and fresh metadata.
@@ -466,4 +486,4 @@ class PayloadExtractionJob(Cronjob):
         linked = self.payload_repo.link_sessions_to_payload(payload_obj)
         if linked:
             self.log.info(f"Linked payload {sha256[:12]}… to {linked} cowrie session(s).")
-        return True
+        return _DownloadStatus.DOWNLOADED
