@@ -305,7 +305,7 @@ def process_incoming_event(source_id: int, task_id: str) -> None:
     processed_iocs = []
 
     try:
-        # fetching RawEvents
+        # Preserve chronological command order; pk makes equal timestamps deterministic.
         raw_events = list(RawEvent.objects.filter(batch=batch, processed=False).select_related("sensor").order_by("timestamp", "pk"))
 
         if not raw_events:
