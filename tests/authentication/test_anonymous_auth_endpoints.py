@@ -34,11 +34,6 @@ class AnonymousAuthEndpointsTestCase(APITestCase):
         super().setUpClass()
         cls.user = User.objects.create_user("anon_auth_test_user", "anon_auth_test_user@example.com", "hunter2")
 
-    @classmethod
-    def tearDownClass(cls):
-        cls.user.delete()
-        super().tearDownClass()
-
     def setUp(self):
         # enforce_csrf_checks=True: unsafe cookie requests must carry X-CSRFToken, like a browser's
         self.client = APIClient(enforce_csrf_checks=True)
