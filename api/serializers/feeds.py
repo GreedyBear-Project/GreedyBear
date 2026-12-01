@@ -333,7 +333,7 @@ class TokenRequestSerializer(serializers.Serializer):
         token = attrs["token"]
         token_hash = hashlib.sha256(token.encode()).hexdigest()
         try:
-            attrs["share_token"] = ShareToken.objects.get(token_hash=token_hash)
+            attrs["share_token"] = ShareToken.objects.select_related("user").get(token_hash=token_hash)
         except ShareToken.DoesNotExist as exc:
             raise serializers.ValidationError("Invalid or expired token") from exc
         try:
@@ -348,12 +348,16 @@ class TokenRequestSerializer(serializers.Serializer):
 
 
 class TokenConsumeRequestSerializer(TokenRequestSerializer):
-    """Consume additionally rejects revoked tokens (a revoked link must not return data)."""
+    """Consume additionally rejects revoked tokens and tokens of deactivated users."""
 
     def validate(self, attrs: dict) -> dict:
         attrs = super().validate(attrs)
-        if attrs["share_token"].revoked:
+        share_token = attrs["share_token"]
+        if share_token.revoked:
             raise serializers.ValidationError("Token has been revoked")
+        # generic error, so the response does not reveal the account state
+        if not share_token.user.is_active:
+            raise serializers.ValidationError("Invalid or expired token")
         return attrs
 
 
