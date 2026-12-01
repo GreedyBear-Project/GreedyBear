@@ -742,7 +742,6 @@ class TestProcessIncomingEvent(CustomTestCase):
         processor_instance.add_ioc.return_value = saved_ioc
         mock_processor_cls.return_value = processor_instance
 
-
         process_incoming_event(
             self.api_source.id,
             self.batch.task_id,
