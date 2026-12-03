@@ -50,7 +50,6 @@ urlpatterns = [
     path("change-password", ChangePasswordView.as_view(), name="auth_change-password"),
     path("configuration", check_configuration),
     # auth
-    path("", include("certego_saas.apps.auth.urls")),
     path("apiaccess", APIAccessTokenView.as_view(), name="auth_apiaccess"),
     path("authentication", check_authentication),
     path("", include(router.urls)),

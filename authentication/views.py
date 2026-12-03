@@ -158,6 +158,8 @@ class LoginView(certego_views.LoginView):
 
 
 class LogoutView(certego_views.LogoutView):
+    permission_classes = [IsAuthenticated]
+
     def post(self, request, *args, **kwargs):
         response = super().post(request, *args, **kwargs)
         # superusers also get a django session at login, drop it too
@@ -201,6 +203,8 @@ class ChangePasswordView(APIView):
 
 
 class TokenSessionsViewSet(durin_views.TokenSessionsViewSet):
+    permission_classes = [IsAuthenticated]
+
     @action(
         detail=False,
         methods=["delete"],
@@ -213,4 +217,5 @@ class TokenSessionsViewSet(durin_views.TokenSessionsViewSet):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
-APIAccessTokenView = durin_views.APIAccessTokenView
+class APIAccessTokenView(durin_views.APIAccessTokenView):
+    permission_classes = [IsAuthenticated]
