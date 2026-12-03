@@ -16,6 +16,7 @@ export { confirm } from "./components/modals/ConfirmModal";
 export { default as DropdownNavLink } from "./components/nav/DropdownNavLink";
 export { default as NavLink } from "./components/nav/NavLink";
 export { default as useDataTable } from "./components/table/useDataTable";
+export { useTableFilters } from "./components/table/useQueryParamsTable";
 export { default as DateHoverable } from "./components/time/DateHoverable";
 export { default as ElasticTimePicker } from "./components/time/ElasticTimePicker";
 export { default as useAxiosComponentLoader } from "./hooks/useAxiosComponentLoader";

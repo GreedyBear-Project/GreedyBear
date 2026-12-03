@@ -1,5 +1,4 @@
 import React from "react";
-import { useLocation, useNavigate } from "react-router-dom";
 import {
   Container,
   Button,
@@ -17,6 +16,7 @@ import {
   Select,
   useAxiosComponentLoader,
   useDataTable,
+  useTableFilters,
 } from "../common/gb-ui/index";
 import { payloadsTableColumns } from "./tableColumns";
 import { useAuthStore } from "../../stores";
@@ -34,28 +34,15 @@ const tableEmptyNode = (
   </>
 );
 
-const buildParams = (values) => {
-  const params = {};
-  Object.entries(values).forEach(([key, value]) => {
-    const trimmed = (value || "").trim();
-    if (trimmed) params[key] = trimmed;
-  });
-  return params;
-};
-
 // child component so useDataTable hooks live here; changing `key` remounts it.
-function PayloadsTableInner({ tableParams, canDownload, onDataLoad }) {
+function PayloadsTable({ canDownload, onDataLoad }) {
   const toPassTableProps = React.useMemo(
     () => ({ columns: payloadsTableColumns(canDownload), tableEmptyNode }),
     [canDownload],
   );
 
   const [payloadsData, tableNode] = useDataTable(
-    {
-      url: PAYLOADS_BASE_URI,
-      params: tableParams,
-      initialParams: { page: "1" },
-    },
+    { url: PAYLOADS_BASE_URI },
     toPassTableProps,
     (data) => data.results,
   );
@@ -67,23 +54,12 @@ function PayloadsTableInner({ tableParams, canDownload, onDataLoad }) {
   return <>{tableNode}</>;
 }
 
-function PayloadsTable({ pending, ...props }) {
-  return pending ? null : <PayloadsTableInner {...props} />;
-}
-
 function Payloads() {
   const canDownload = useAuthStore(
     React.useCallback((s) => s.canDownloadPayloads, []),
   );
 
-  const navigate = useNavigate();
-  const location = useLocation();
-  const formikRef = React.useRef(null);
-  const [tableState, setTableState] = React.useState({
-    tableParams: {},
-    tableKey: 0,
-    pending: false,
-  });
+  const [filters, applyFilters] = useTableFilters(DEFAULT_VALUES);
   const [payloadsData, setPayloadsData] = React.useState(null);
 
   const [honeypots, Loader] = useAxiosComponentLoader({
@@ -99,21 +75,7 @@ function Payloads() {
     [honeypots],
   );
 
-  const onSubmit = React.useCallback((values) => {
-    setTableState((prev) => ({
-      tableParams: buildParams(values),
-      tableKey: prev.tableKey + 1,
-      pending: true,
-    }));
-  }, []);
-
-  React.useEffect(() => {
-    if (!tableState.pending) return;
-    if (location.search) navigate({ search: "" }, { replace: true });
-    else setTableState((prev) => ({ ...prev, pending: false }));
-  }, [tableState.pending, location.search, navigate]);
-
-  const isDefault = Object.keys(tableState.tableParams).length === 0;
+  const isDefault = Object.values(filters).every((value) => !value);
 
   return (
     <Container>
@@ -129,9 +91,9 @@ function Payloads() {
             <Loader
               render={() => (
                 <Formik
-                  initialValues={DEFAULT_VALUES}
-                  onSubmit={onSubmit}
-                  innerRef={formikRef}
+                  initialValues={filters}
+                  enableReinitialize
+                  onSubmit={applyFilters}
                 >
                   {(formik) => (
                     <Form>
@@ -201,7 +163,7 @@ function Payloads() {
                             aria-label="Reset filters"
                             onClick={() => {
                               formik.resetForm({ values: DEFAULT_VALUES });
-                              onSubmit(DEFAULT_VALUES);
+                              applyFilters(DEFAULT_VALUES);
                             }}
                           >
                             <MdFilterAltOff />
@@ -216,9 +178,7 @@ function Payloads() {
           </Col>
         </Row>
         <PayloadsTable
-          key={tableState.tableKey}
-          pending={tableState.pending}
-          tableParams={tableState.tableParams}
+          key={JSON.stringify(filters)}
           canDownload={canDownload}
           onDataLoad={setPayloadsData}
         />

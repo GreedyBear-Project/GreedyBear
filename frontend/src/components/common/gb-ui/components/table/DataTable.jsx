@@ -100,6 +100,7 @@ function DataTable({
   manualFilters = false,
   manualSortBy = false,
   pageCount = undefined,
+  controlledPageIndex = undefined,
 }) {
   const config = React.useMemo(
     () => ({ ...defaultConfig, ...userConfig }),
@@ -164,6 +165,13 @@ function DataTable({
     rowSelection: legacyInitialState.selectedRowIds || {},
     expanded: {},
   }));
+  const pagination = React.useMemo(
+    () =>
+      controlledPageIndex === undefined
+        ? tableState.pagination
+        : { ...tableState.pagination, pageIndex: controlledPageIndex },
+    [controlledPageIndex, tableState.pagination],
+  );
 
   const reduceState = React.useCallback(
     (nextState, action, prevState) => {
@@ -207,7 +215,7 @@ function DataTable({
     // expandable tables (e.g. alerts with a SubComponent) behave like v8.
     enableExpanding: config?.enableExpanded,
     getRowCanExpand: () => true,
-    state: tableState,
+    state: { ...tableState, pagination },
     pageCount,
     manualPagination,
     manualFiltering: manualFilters,
@@ -222,7 +230,11 @@ function DataTable({
         (previousState) => {
           const nextPagination =
             typeof updater === "function"
-              ? updater(previousState.pagination)
+              ? updater({
+                  ...previousState.pagination,
+                  pageIndex:
+                    controlledPageIndex ?? previousState.pagination.pageIndex,
+                })
               : updater;
 
           return {
@@ -234,12 +246,12 @@ function DataTable({
           type:
             typeof updater === "function"
               ? "gotoPage"
-              : updater.pageIndex !== tableState.pagination.pageIndex
+              : updater.pageIndex !== pagination.pageIndex
                 ? "gotoPage"
                 : "setPageSize",
           pageIndex:
             typeof updater === "function"
-              ? updater(tableState.pagination).pageIndex
+              ? updater(pagination).pageIndex
               : updater.pageIndex,
         },
       );

@@ -1,6 +1,6 @@
 import React from "react";
 import "@testing-library/jest-dom";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import { BrowserRouter } from "react-router-dom";
 import userEvent from "@testing-library/user-event";
 import axiosHooks from "axios-hooks";
@@ -9,8 +9,8 @@ import Payloads from "../../../src/components/payloads/Payloads";
 const SHA = "a".repeat(64);
 
 const fixture = vi.hoisted(() => ({
-  count: 1,
-  total_pages: 1,
+  count: 11,
+  total_pages: 2,
   results: [
     {
       id: 1,
@@ -84,7 +84,7 @@ describe("Payloads", () => {
     renderPage();
     expect(await screen.findByText(SHA)).toBeInTheDocument();
     expect(screen.getByText("application/x-dosexec")).toBeInTheDocument();
-    expect(screen.getByText(/1 total/)).toBeInTheDocument();
+    expect(screen.getByText("11 total")).toBeInTheDocument();
   });
 
   test("download link is shown for authorized users", async () => {
@@ -145,5 +145,44 @@ describe("Payloads", () => {
     expect(window.location.search).not.toContain("page=3");
     const last = JSON.parse(allRequests().at(-1));
     expect(String(last.params.page)).toBe("1");
+  });
+
+  test("restores submitted filters and page from the generated URL", async () => {
+    const user = userEvent.setup();
+    const { unmount } = renderPage();
+    await user.type(screen.getByLabelText("Hash:"), "abc123");
+    await user.type(
+      screen.getByLabelText("MIME type:"),
+      "application/x-dosexec",
+    );
+    await user.click(screen.getByRole("button", { name: "Search" }));
+    const filters = { search: "abc123", mime_type: "application/x-dosexec" };
+    await waitFor(() =>
+      expect(axiosHooks).toHaveBeenLastCalledWith(
+        expect.objectContaining({ params: expect.objectContaining(filters) }),
+      ),
+    );
+    const pager = await screen.findByRole("navigation", {
+      name: "Data Table Pagination",
+    });
+    await user.click(within(pager).getByText("2"));
+    await waitFor(() =>
+      expect(new URLSearchParams(window.location.search).get("page")).toBe("2"),
+    );
+
+    unmount();
+    renderPage();
+
+    expect(screen.getByLabelText("Hash:")).toHaveValue("abc123");
+    expect(screen.getByLabelText("MIME type:")).toHaveValue(
+      "application/x-dosexec",
+    );
+    const params = expect.objectContaining({
+      ...filters,
+      page: "2",
+    });
+    expect(axiosHooks).toHaveBeenLastCalledWith(
+      expect.objectContaining({ params }),
+    );
   });
 });
