@@ -28,6 +28,7 @@ def setup_schedules():
         None: This function is called for its side effects on the database.
     """
     extraction_interval = settings.EXTRACTION_INTERVAL
+    ack_failure_kwargs = "{'q_options': {'ack_failure': True}}"
 
     schedules = [
         # Extraction: Every EXTRACTION_INTERVAL minutes
@@ -35,6 +36,7 @@ def setup_schedules():
             "name": "extract_all",
             "func": "greedybear.tasks.extract_all",
             "cron": f"*/{extraction_interval} * * * *",
+            "kwargs": ack_failure_kwargs,
         },
         # Monitor Honeypots: Hourly at :07
         {
@@ -108,11 +110,23 @@ def setup_schedules():
             "func": "greedybear.tasks.enrich_abuseipdb",
             "cron": _external_weekly_cron("enrich_abuseipdb"),
         },
+        # FireHol Blocklist Tagging: Daily at 03:07
+        {
+            "name": "enrich_firehol",
+            "func": "greedybear.tasks.enrich_firehol",
+            "cron": "7 3 * * *",
+        },
         # 13. SpamhausDrop Enrichment: Weekly (Sunday) at deterministic time outside 00:00-02:00
         {
             "name": "extract_spamhaus_drop",
             "func": "greedybear.tasks.extract_spamhaus_drop",
             "cron": _external_weekly_cron("extract_spamhaus_drop"),
+        },
+        # Spamhaus DROP Blocklist Tagging: Daily at 03:07
+        {
+            "name": "enrich_spamhaus_drop",
+            "func": "greedybear.tasks.enrich_spamhaus_drop",
+            "cron": "7 3 * * *",
         },
         # 14. Credential_reuse Detection: Daily at 02:07
         {
@@ -128,6 +142,17 @@ def setup_schedules():
         },
     ]
 
+    if settings.ELASTIC_CLIENT is None:
+        # Without an extraction watermark, a daily job owns training.
+        schedules.append(
+            {
+                "name": "train_and_update",
+                "func": "greedybear.tasks.train_and_update",
+                "cron": "0 0 * * *",
+                "kwargs": ack_failure_kwargs,
+            }
+        )
+
     # create or update schedules
     for job in schedules:
         Schedule.objects.update_or_create(
@@ -137,6 +162,7 @@ def setup_schedules():
                 "schedule_type": Schedule.CRON,
                 "cron": job["cron"],
                 "repeats": -1,
+                "kwargs": job.get("kwargs"),
             },
         )
 
