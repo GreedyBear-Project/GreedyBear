@@ -173,17 +173,24 @@ class LoginSerializer(AuthTokenSerializer):
                 user = User.objects.get(Q(username=login_value) | Q(email__iexact=login_value))
             except User.DoesNotExist:
                 # we do not want to leak info
-                # so just raise the original exception without context
+                # so just raise the original exception without context.
+                # Hash a password anyway, so this takes as long as the case below.
+                User().set_password(attrs.get("password") or "")
                 raise exc from None
             else:
-                # custom error messages
+                # The status messages are only shown once the right password is given,
+                # otherwise anyone could probe which accounts exist and what state they are in.
+                # The password is checked for every existing account, active or not,
+                # so the time taken does not give the account state away either.
+                password_is_right = user.check_password(attrs.get("password") or "")
                 if not user.is_active:
-                    if user.is_email_verified is False:
-                        exc.detail = "Your account is pending email verification."  # ty: ignore[invalid-assignment]
-                    elif user.approved is None:
-                        exc.detail = "Your account is pending activation by our team."  # ty: ignore[invalid-assignment]
-                    elif user.approved is False:
-                        exc.detail = "Your account was declined."  # ty: ignore[invalid-assignment]
+                    if password_is_right:
+                        if user.is_email_verified is False:
+                            exc.detail = "Your account is pending email verification."  # ty: ignore[invalid-assignment]
+                        elif user.approved is None:
+                            exc.detail = "Your account is pending activation by our team."  # ty: ignore[invalid-assignment]
+                        elif user.approved is False:
+                            exc.detail = "Your account was declined."  # ty: ignore[invalid-assignment]
                     logger.info(f"User {user} is not active. Error message: {exc.detail}")
             raise exc from None
 
