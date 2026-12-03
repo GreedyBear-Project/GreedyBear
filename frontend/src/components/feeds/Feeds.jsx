@@ -3,13 +3,14 @@ import { Container, Button, Col, Label, FormGroup, Row } from "reactstrap";
 import { VscJson } from "react-icons/vsc";
 import { TbLicense } from "react-icons/tb";
 import { MdFilterAltOff } from "react-icons/md";
-import { useLocation, useSearchParams } from "react-router-dom";
+import { useLocation } from "react-router-dom";
 import { FEEDS_BASE_URI, HONEYPOT_URI } from "../../constants/api";
 import {
   ContentSection,
   Select,
   useAxiosComponentLoader,
   useDataTable,
+  useTableFilters,
 } from "../common/gb-ui/index";
 import { MultiSelectDropdown } from "./MultiSelectDropdown";
 import { Form, Formik } from "formik";
@@ -37,7 +38,7 @@ const prioritizationChoices = [
 ];
 
 const DEFAULT_VALUES = Object.freeze({
-  feeds_type: "all",
+  feed_type: "all",
   attack_type: "all",
   ioc_type: "all",
   prioritize: "recent",
@@ -65,9 +66,6 @@ function FeedsTable({ tableParams, onDataLoad, onSortChange }) {
     {
       url: FEEDS_BASE_URI,
       params: tableParams,
-      initialParams: {
-        page: "1",
-      },
     },
     toPassTableProps,
     (data) => data.results.iocs,
@@ -97,49 +95,12 @@ function FeedsTable({ tableParams, onDataLoad, onSortChange }) {
 }
 
 export default function Feeds() {
-  const [searchParams, setSearchParams] = useSearchParams();
-  const formikRef = React.useRef(null);
-
-  const initialSearchParams = React.useRef(searchParams);
-
-  const initialValues = React.useMemo(
-    () => ({
-      feeds_type:
-        initialSearchParams.current.get("feed_type") ||
-        DEFAULT_VALUES.feeds_type,
-      attack_type:
-        initialSearchParams.current.get("attack_type") ||
-        DEFAULT_VALUES.attack_type,
-      ioc_type:
-        initialSearchParams.current.get("ioc_type") || DEFAULT_VALUES.ioc_type,
-      prioritize:
-        initialSearchParams.current.get("prioritize") ||
-        DEFAULT_VALUES.prioritize,
-    }),
-    [],
-  );
-  const [feedsState, setFeedsState] = React.useState(() => {
-    const values = initialValues;
-    return {
-      url: `${FEEDS_BASE_URI}/${values.feeds_type}/${values.attack_type}/${values.prioritize}.json?ioc_type=${values.ioc_type}`,
-      tableParams: {
-        feed_type: values.feeds_type,
-        attack_type: values.attack_type,
-        ioc_type: values.ioc_type,
-        prioritize: values.prioritize,
-      },
-      tableKey: 0,
-    };
-  });
-
-  // feedsData is lifted from FeedsTable so we can show the count in the header
+  const [filters, applyFilters] = useTableFilters(DEFAULT_VALUES);
   const [feedsData, setFeedsData] = React.useState(null);
-
-  const isDefault =
-    feedsState.tableParams.feed_type === DEFAULT_VALUES.feeds_type &&
-    feedsState.tableParams.attack_type === DEFAULT_VALUES.attack_type &&
-    feedsState.tableParams.ioc_type === DEFAULT_VALUES.ioc_type &&
-    feedsState.tableParams.prioritize === DEFAULT_VALUES.prioritize;
+  const rawDataUrl = `${FEEDS_BASE_URI}/${filters.feed_type}/${filters.attack_type}/${filters.prioritize}.json?ioc_type=${filters.ioc_type}`;
+  const isDefault = Object.entries(DEFAULT_VALUES).every(
+    ([key, value]) => filters[key] === value,
+  );
 
   // API to extract general honeypot
   const [honeypots, Loader] = useAxiosComponentLoader({
@@ -156,50 +117,9 @@ export default function Feeds() {
     [honeypots],
   );
 
-  // Update URL query params to reflect current filter state
-  // Uses replace: true so filter changes don't pollute browser history
-  const updateSearchParams = React.useCallback(
-    (values) => {
-      const params = {};
-      if (values.feeds_type !== DEFAULT_VALUES.feeds_type)
-        params.feed_type = values.feeds_type;
-      if (values.attack_type !== DEFAULT_VALUES.attack_type)
-        params.attack_type = values.attack_type;
-      if (values.ioc_type !== DEFAULT_VALUES.ioc_type)
-        params.ioc_type = values.ioc_type;
-      if (values.prioritize !== DEFAULT_VALUES.prioritize)
-        params.prioritize = values.prioritize;
-      setSearchParams(params, { replace: true });
-    },
-    [setSearchParams],
-  );
-
-  const handleSortChange = React.useCallback(async () => {
-    const formik = formikRef.current;
-    if (!formik) return;
-
-    await formik.setFieldValue("prioritize", "recent", true);
-    await formik.setFieldTouched("prioritize", true, false);
-    await formik.submitForm();
-  }, []);
-
-  // callbacks
-  const onSubmit = React.useCallback(
-    (values) => {
-      setFeedsState((prev) => ({
-        url: `${FEEDS_BASE_URI}/${values.feeds_type}/${values.attack_type}/${values.prioritize}.json?ioc_type=${values.ioc_type}`,
-        tableParams: {
-          feed_type: values.feeds_type,
-          attack_type: values.attack_type,
-          ioc_type: values.ioc_type,
-          prioritize: values.prioritize,
-        },
-        tableKey: prev.tableKey + 1,
-      }));
-      updateSearchParams(values);
-    },
-    [updateSearchParams],
-  );
+  const handleSortChange = React.useCallback(() => {
+    applyFilters({ ...filters, prioritize: DEFAULT_VALUES.prioritize });
+  }, [applyFilters, filters]);
 
   return (
     <Container>
@@ -227,9 +147,9 @@ export default function Feeds() {
             <Loader
               render={() => (
                 <Formik
-                  initialValues={initialValues}
-                  onSubmit={onSubmit}
-                  innerRef={formikRef}
+                  initialValues={filters}
+                  enableReinitialize
+                  onSubmit={applyFilters}
                 >
                   {(formik) => {
                     return (
@@ -246,9 +166,9 @@ export default function Feeds() {
                               id="Feeds__feeds_type"
                               options={honeypotFeedsType}
                               value={
-                                formik.values.feeds_type &&
-                                formik.values.feeds_type !== "all"
-                                  ? formik.values.feeds_type
+                                formik.values.feed_type &&
+                                formik.values.feed_type !== "all"
+                                  ? formik.values.feed_type
                                       .split(",")
                                       .map((v) =>
                                         honeypotFeedsType.find(
@@ -264,13 +184,10 @@ export default function Feeds() {
                                   selected.length > 0
                                     ? selected.map((o) => o.value).join(",")
                                     : "all";
-                                formik.setFieldValue(
-                                  "feeds_type",
-                                  newFeedsType,
-                                );
-                                onSubmit({
+                                formik.setFieldValue("feed_type", newFeedsType);
+                                applyFilters({
                                   ...formik.values,
-                                  feeds_type: newFeedsType,
+                                  feed_type: newFeedsType,
                                 });
                               }}
                             />
@@ -364,10 +281,10 @@ export default function Feeds() {
                               title="Reset filters"
                               aria-label="Reset filters"
                               onClick={() => {
-                                formikRef.current?.resetForm({
+                                formik.resetForm({
                                   values: DEFAULT_VALUES,
                                 });
-                                onSubmit(DEFAULT_VALUES);
+                                applyFilters(DEFAULT_VALUES);
                               }}
                             >
                               <MdFilterAltOff />
@@ -385,7 +302,7 @@ export default function Feeds() {
             <Button
               color="primary"
               outline
-              href={feedsState.url}
+              href={rawDataUrl}
               target="_blank"
               rel="noopener noreferrer"
             >
@@ -396,8 +313,8 @@ export default function Feeds() {
         </Row>
         {/*Table*/}
         <FeedsTable
-          key={feedsState.tableKey}
-          tableParams={feedsState.tableParams}
+          key={JSON.stringify(filters)}
+          tableParams={filters}
           onDataLoad={setFeedsData}
           onSortChange={handleSortChange}
         />
