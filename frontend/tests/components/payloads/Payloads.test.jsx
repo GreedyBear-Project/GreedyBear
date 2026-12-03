@@ -156,6 +156,12 @@ describe("Payloads", () => {
       "application/x-dosexec",
     );
     await user.click(screen.getByRole("button", { name: "Search" }));
+    const filters = { search: "abc123", mime_type: "application/x-dosexec" };
+    await waitFor(() =>
+      expect(axiosHooks).toHaveBeenLastCalledWith(
+        expect.objectContaining({ params: expect.objectContaining(filters) }),
+      ),
+    );
     const pager = await screen.findByRole("navigation", {
       name: "Data Table Pagination",
     });
@@ -172,8 +178,7 @@ describe("Payloads", () => {
       "application/x-dosexec",
     );
     const params = expect.objectContaining({
-      search: "abc123",
-      mime_type: "application/x-dosexec",
+      ...filters,
       page: "2",
     });
     expect(axiosHooks).toHaveBeenLastCalledWith(

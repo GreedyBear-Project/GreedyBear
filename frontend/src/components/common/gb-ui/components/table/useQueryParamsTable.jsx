@@ -30,7 +30,6 @@ function useTableSearchParams() {
   return [searchParams, updateSearchParams];
 }
 
-/** Read the page's applied filters, and reset pagination when they change. */
 export function useTableFilters(defaultValues) {
   const [searchParams, updateSearchParams] = useTableSearchParams();
   const filters = React.useMemo(
@@ -57,7 +56,6 @@ export function useTableFilters(defaultValues) {
   return [filters, applyFilters];
 }
 
-/** Read table state from the current URL and update only table-owned parameters. */
 function useQueryParamsTable(columns) {
   const [searchParams, updateSearchParams] = useTableSearchParams();
   const params = React.useMemo(
@@ -82,7 +80,6 @@ function useQueryParamsTable(columns) {
     };
   }, [columnFilterKeys, params]);
 
-  // Defer router updates until after DataTable's state reducer returns.
   const onPageChange = useAsyncDebounce((page) => updateSearchParams({ page }));
   const onTableFilterDebounced = useAsyncDebounce(
     (filters) =>

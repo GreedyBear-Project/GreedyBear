@@ -382,6 +382,13 @@ describe("Feeds component", () => {
         screen.getByLabelText("Attack type:"),
         "scanner",
       );
+      await waitFor(() =>
+        expect(useAxios).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            params: expect.objectContaining({ attack_type: "scanner" }),
+          }),
+        ),
+      );
       const pager = await screen.findByRole("navigation", {
         name: "Data Table Pagination",
       });
