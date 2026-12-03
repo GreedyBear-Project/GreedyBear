@@ -1,10 +1,10 @@
 from datetime import date, timedelta
 
 import django_filters
-from django.db.models import Count, Q, QuerySet
+from django.db.models import Count, Exists, OuterRef, Q, QuerySet
 from django.utils import timezone
 
-from greedybear.models import IOC, HoneypotPayload
+from greedybear.models import IOC, HoneypotPayload, Tag
 
 
 class FeedsFilterSet(django_filters.FilterSet):
@@ -31,14 +31,18 @@ class FeedsFilterSet(django_filters.FilterSet):
         fields = []
 
     def filter_queryset(self, queryset: QuerySet) -> QuerySet:
-        """Apply both tag lookups in one join so they match the same tag."""
+        """Match tags without limiting the tags included in the feed."""
         queryset = super().filter_queryset(queryset)
         tag_filters = {}
         if key := self.data.get("tag_key"):
-            tag_filters["tags__key__iexact"] = key
+            tag_filters["key__iexact"] = key
         if value := self.data.get("tag_value"):
-            tag_filters["tags__value__icontains"] = value
-        return queryset.filter(**tag_filters) if tag_filters else queryset
+            tag_filters["value__icontains"] = value
+        if not tag_filters:
+            return queryset
+
+        matching_tags = Tag.objects.filter(ioc_id=OuterRef("pk"), **tag_filters)
+        return queryset.filter(Exists(matching_tags))
 
     def filter_attack_type(self, queryset: QuerySet, name: str, value: str) -> QuerySet:
         if value and value != "all":
