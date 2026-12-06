@@ -190,10 +190,14 @@ class AdvancedFeedRequestSerializer(BaseFeedRequestSerializer):
     min_days_seen = serializers.IntegerField(min_value=1, default=FEED_DEFAULTS["min_days_seen"], help_text="Minimum distinct days an IOC has been seen.")
     feed_size = serializers.IntegerField(min_value=1, default=FEED_DEFAULTS["feed_size"], help_text="Maximum number of IOCs to return.")
     include_reputation = SemicolonListField(
-        child=serializers.CharField(max_length=120), default=FEED_DEFAULTS["include_reputation"], help_text="`;`-separated reputations to include."
+        child=serializers.CharField(max_length=120, allow_blank=True),
+        default=FEED_DEFAULTS["include_reputation"],
+        help_text="`;`-separated reputations to include. An empty entry (e.g. `known attacker;`) matches IOCs without reputation.",
     )
     exclude_reputation = SemicolonListField(
-        child=serializers.CharField(max_length=120), default=FEED_DEFAULTS["exclude_reputation"], help_text="`;`-separated reputations to exclude."
+        child=serializers.CharField(max_length=120, allow_blank=True),
+        default=FEED_DEFAULTS["exclude_reputation"],
+        help_text="`;`-separated reputations to exclude. An empty entry (e.g. `mass scanner;`) matches IOCs without reputation.",
     )
     verbose = serializers.BooleanField(default=FEED_DEFAULTS["verbose"], help_text="Include extended per-IOC fields in JSON output.")
     paginate = serializers.BooleanField(default=FEED_DEFAULTS["paginate"], help_text="Paginate the response (forces JSON output).")
