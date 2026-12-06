@@ -5,10 +5,11 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
+from tempfile import SpooledTemporaryFile
 
 import requests
 from django.conf import settings
-from django.core.files.base import ContentFile
+from django.core.files.base import File
 
 from greedybear.cronjobs.base import Cronjob
 from greedybear.cronjobs.exceptions import PayloadServerError, RecoverableError
@@ -25,6 +26,7 @@ class _DownloadStatus(Enum):
     SKIPPED = "skipped"
     FAILED = "failed"
     SOURCE_UNREACHABLE = "source_unreachable"
+    TOO_LARGE = "too_large"
 
 
 @dataclass(frozen=True)
@@ -67,8 +69,8 @@ class PayloadExtractionJob(Cronjob):
     5. Downloads new payload files via ``/api/v1/payloads/download/{locator}``
        and saves them via QuarantineStorage.
     6. Records metadata-only rows for any payload left undownloaded when the
-       quota is reached or a download fails, so it is not lost with the
-       extraction window.
+       quota is reached, a payload doesn't fit or a download fails, so it is
+       not lost with the extraction window.
     7. Links every payload it records, downloaded or not, to the Cowrie sessions
        and attacker IOCs that already transferred a file with the same SHA256.
 
@@ -85,6 +87,9 @@ class PayloadExtractionJob(Cronjob):
     METADATA_TIMEOUT = 30
     # Timeout for individual file download requests (seconds).
     DOWNLOAD_TIMEOUT = 120
+    DOWNLOAD_CHUNK_SIZE = 64 * 1024
+    # Bigger downloads go to a temp file instead of memory.
+    DOWNLOAD_SPOOL_SIZE = 10 * 1024**2
 
     def __init__(self, payload_repo: PayloadRepository | None = None, run_repo: ExtractionRunRepository | None = None):
         super().__init__()
@@ -223,7 +228,7 @@ class PayloadExtractionJob(Cronjob):
         Raises:
             PayloadServerError: If the server cannot be reached or rejects the request.
         """
-        max_size_bytes = settings.MAX_QUARANTINE_SIZE_GB * (1024**3)
+        max_size_bytes = int(settings.MAX_QUARANTINE_SIZE_GB * (1024**3))
 
         # Step 1: Fetch payload metadata from the server.
         payloads = self._fetch_metadata(client, source, window)
@@ -260,7 +265,8 @@ class PayloadExtractionJob(Cronjob):
         deferred_count = 0
         for index, payload_meta in enumerate(new_payloads):
             # Check disk usage before each download.
-            if self._quarantine_usage_bytes() >= max_size_bytes:
+            remaining_bytes = max_size_bytes - self._quarantine_usage_bytes()
+            if remaining_bytes <= 0:
                 self.log.error(f"Quarantine directory has reached the {settings.MAX_QUARANTINE_SIZE_GB} GB limit. Stopping downloads.")
                 # Record what we did not get to. Every payload shows up in exactly
                 # one /recent window, so dropping the rest of the batch here would
@@ -268,14 +274,14 @@ class PayloadExtractionJob(Cronjob):
                 deferred_count += self._store_metadata_only(new_payloads[index:], source)
                 break
 
-            status = self._download_and_store(client, source, payload_meta)
+            status = self._download_and_store(client, source, payload_meta, remaining_bytes)
             if status is _DownloadStatus.DOWNLOADED:
                 downloaded += 1
             elif status is _DownloadStatus.SOURCE_UNREACHABLE:
                 self.log.warning(f"Source {source} unreachable during download. Storing remaining payload(s) as metadata only.")
                 deferred_count += self._store_metadata_only(new_payloads[index:], source)
                 break
-            elif status is _DownloadStatus.FAILED:
+            elif status in (_DownloadStatus.FAILED, _DownloadStatus.TOO_LARGE):
                 deferred_count += self._store_metadata_only([payload_meta], source)
             else:
                 skipped_count += 1
@@ -423,7 +429,21 @@ class PayloadExtractionJob(Cronjob):
             self.log.info(f"Stored metadata for {stored} payload(s) from {source} that were not downloaded.")
         return stored
 
-    def _download_and_store(self, client: HttpClient, source: PayloadSource, payload_meta: dict) -> _DownloadStatus:
+    def _read_limited(self, response: requests.Response, buffer: SpooledTemporaryFile, max_bytes: int) -> int | None:
+        """Write the response into buffer and return its size, or None if it's bigger than max_bytes."""
+        content_length = response.headers.get("Content-Length", "")
+        if content_length.isdigit() and int(content_length) > max_bytes:
+            return None
+
+        size = 0
+        for chunk in response.iter_content(chunk_size=self.DOWNLOAD_CHUNK_SIZE):
+            size += len(chunk)
+            if size > max_bytes:
+                return None
+            buffer.write(chunk)
+        return size
+
+    def _download_and_store(self, client: HttpClient, source: PayloadSource, payload_meta: dict, max_bytes: int) -> _DownloadStatus:
         """
         Download a single payload file, create its database record (or upgrade
         an existing hash-only stub with the real file), record the payload
@@ -434,6 +454,7 @@ class PayloadExtractionJob(Cronjob):
             client: HttpClient instance.
             source: Payload server to download from.
             payload_meta: Dict with at least 'sha256' and 'locator' keys.
+            max_bytes: Space left in the quarantine.
 
         Returns:
             _DownloadStatus: Outcome of the download attempt.
@@ -447,39 +468,53 @@ class PayloadExtractionJob(Cronjob):
             self.log.warning(f"Payload {sha256[:12]}… has no locator, skipping.")
             return _DownloadStatus.SKIPPED
 
+        listed_size = payload_meta.get("size")
+        if isinstance(listed_size, int) and listed_size > max_bytes:
+            self.log.warning(f"Payload {sha256[:12]}… ({listed_size} bytes) does not fit in the {max_bytes} bytes left in quarantine, not downloading it.")
+            return _DownloadStatus.TOO_LARGE
+
         download_url = f"{source.url.rstrip('/')}/api/v1/payloads/download/{locator}"
         headers = self._build_auth_headers(source)
 
-        try:
-            response = client.get(download_url, timeout=self.DOWNLOAD_TIMEOUT, headers=headers, verify=False)
-            file_content = response.content
-        except (requests.ConnectionError, requests.Timeout):
-            self.log.exception(f"Failed to download payload {sha256[:12]}… from {source}")
-            return _DownloadStatus.SOURCE_UNREACHABLE
-        except requests.RequestException:
-            self.log.exception(f"Failed to download payload {sha256[:12]}… from {source}")
-            return _DownloadStatus.FAILED
+        with SpooledTemporaryFile(max_size=self.DOWNLOAD_SPOOL_SIZE) as buffer:
+            try:
+                response = client.get(download_url, timeout=self.DOWNLOAD_TIMEOUT, headers=headers, verify=False, stream=True)
+                try:
+                    size = self._read_limited(response, buffer, max_bytes)
+                finally:
+                    response.close()
+            except (requests.ConnectionError, requests.Timeout):
+                self.log.exception(f"Failed to download payload {sha256[:12]}… from {source}")
+                return _DownloadStatus.SOURCE_UNREACHABLE
+            except requests.RequestException:
+                self.log.exception(f"Failed to download payload {sha256[:12]}… from {source}")
+                return _DownloadStatus.FAILED
 
-        # Create the database record, or upgrade an existing hash-only stub with
-        # the real file and fresh metadata.
-        payload = HoneypotPayload(
-            sha256=sha256,
-            md5=payload_meta.get("md5", ""),
-            sha1=payload_meta.get("sha1", ""),
-            mime_type=payload_meta.get("mime_type", ""),
-            size=len(file_content),
-        )
-        payload_obj, created = self.payload_repo.upsert_downloaded_payload(payload)
+            if size is None:
+                self.log.warning(f"Payload {sha256[:12]}… does not fit in the {max_bytes} bytes left in quarantine, download stopped.")
+                return _DownloadStatus.TOO_LARGE
 
-        # Save the binary content via QuarantineStorage.
-        filename = f"{sha256}.vir"
-        payload_obj.payload_file.save(filename, ContentFile(file_content), save=False)
-        payload_obj.save()
+            # Create the database record, or upgrade an existing hash-only stub with
+            # the real file and fresh metadata.
+            payload = HoneypotPayload(
+                sha256=sha256,
+                md5=payload_meta.get("md5", ""),
+                sha1=payload_meta.get("sha1", ""),
+                mime_type=payload_meta.get("mime_type", ""),
+                size=size,
+            )
+            payload_obj, created = self.payload_repo.upsert_downloaded_payload(payload)
+
+            # Save the binary content via QuarantineStorage.
+            buffer.seek(0)
+            filename = f"{sha256}.vir"
+            payload_obj.payload_file.save(filename, File(buffer), save=False)
+            payload_obj.save()
 
         if created:
-            self.log.info(f"Stored new payload {sha256[:12]}… ({len(file_content)} bytes) from {source}.")
+            self.log.info(f"Stored new payload {sha256[:12]}… ({size} bytes) from {source}.")
         else:
-            self.log.info(f"Upgraded hash-only stub {sha256[:12]}… with the file downloaded from {source} ({len(file_content)} bytes).")
+            self.log.info(f"Upgraded hash-only stub {sha256[:12]}… with the file downloaded from {source} ({size} bytes).")
 
         self.payload_repo.record_observations([self._observation(payload_obj, source, payload_meta)])
 
