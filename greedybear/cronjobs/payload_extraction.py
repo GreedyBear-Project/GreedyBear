@@ -493,7 +493,6 @@ class PayloadExtractionJob(Cronjob):
             if size is None:
                 self.log.warning(f"Payload {sha256[:12]}… does not fit in the {max_bytes} bytes left in quarantine, download stopped.")
                 return _DownloadStatus.TOO_LARGE
-
             # Create the database record, or upgrade an existing hash-only stub with
             # the real file and fresh metadata.
             payload = HoneypotPayload(
