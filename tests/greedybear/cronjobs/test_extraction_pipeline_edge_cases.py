@@ -14,9 +14,9 @@ from the E2E tests which use real strategies for happy-path testing.
 
 from unittest.mock import MagicMock, patch
 
-from greedybear.consts import TRENDING_FEEDS_DATA_VERSION_KEY
 from greedybear.cronjobs.extraction.pipeline import ExtractionPipeline
 from greedybear.cronjobs.repositories import ElasticRepository
+from greedybear.models import ExtractionRun
 from tests import E2ETestCase, MockElasticHit
 
 
@@ -42,7 +42,7 @@ class TestEdgeCases(E2ETestCase):
             MockElasticHit({"src_ip": "1.1.1.1", "type": "FailingHoneypot"}),
             MockElasticHit({"src_ip": "2.2.2.2", "type": "SuccessHoneypot"}),
         ]
-        pipeline.elastic_repo.search.return_value = [hits]
+        self._mock_chunks(pipeline, [hits])
         pipeline.ioc_repo.is_empty.return_value = False
         pipeline.ioc_repo.is_ready_for_extraction.return_value = True
 
@@ -73,7 +73,7 @@ class TestEdgeCases(E2ETestCase):
         hits = [
             MockElasticHit({"src_ip": "2.2.2.2", "type": "SuccessHoneypot"}),
         ]
-        pipeline.elastic_repo.search.return_value = [hits]
+        self._mock_chunks(pipeline, [hits])
         pipeline.ioc_repo.is_empty.return_value = False
         pipeline.ioc_repo.is_ready_for_extraction.return_value = True
 
@@ -92,18 +92,18 @@ class TestEdgeCases(E2ETestCase):
         bucket_updater.collect_hits.assert_called_once()
         bucket_updater.update.assert_called_once()
 
-    @patch("greedybear.cronjobs.extraction.pipeline.Cache.bump_data_version")
+    @patch("greedybear.cronjobs.extraction.pipeline.invalidate_trending_cache")
     @patch("greedybear.cronjobs.extraction.pipeline.BucketUpdater")
     @patch("greedybear.cronjobs.extraction.pipeline.UpdateScores")
     @patch("greedybear.cronjobs.extraction.pipeline.ExtractionStrategyFactory")
-    def test_bucket_updates_invalidate_trending_cache(self, mock_factory, mock_scores, mock_bucket_updater_cls, mock_bump_data_version):
+    def test_bucket_updates_invalidate_trending_cache(self, mock_factory, mock_scores, mock_bucket_updater_cls, mock_invalidate_trending_cache):
         pipeline = self._create_pipeline_with_real_factory()
         pipeline.log = MagicMock()
 
         hits = [
             MockElasticHit({"src_ip": "2.2.2.2", "type": "SuccessHoneypot"}),
         ]
-        pipeline.elastic_repo.search.return_value = [hits]
+        self._mock_chunks(pipeline, [hits])
         pipeline.ioc_repo.is_empty.return_value = False
         pipeline.ioc_repo.is_ready_for_extraction.return_value = True
 
@@ -119,14 +119,14 @@ class TestEdgeCases(E2ETestCase):
         self.assertEqual(result, 0)
         bucket_updater.collect_hits.assert_called_once()
         bucket_updater.update.assert_called_once()
-        mock_bump_data_version.assert_called_once_with(TRENDING_FEEDS_DATA_VERSION_KEY)
+        mock_invalidate_trending_cache.assert_called_once_with()
         mock_scores.return_value.score_only.assert_not_called()
 
-    @patch("greedybear.cronjobs.extraction.pipeline.Cache.bump_data_version")
+    @patch("greedybear.cronjobs.extraction.pipeline.invalidate_trending_cache")
     @patch("greedybear.cronjobs.extraction.pipeline.BucketUpdater")
     @patch("greedybear.cronjobs.extraction.pipeline.UpdateScores")
     @patch("greedybear.cronjobs.extraction.pipeline.ExtractionStrategyFactory")
-    def test_disabled_honeypot_hits_do_not_update_activity_buckets(self, mock_factory, mock_scores, mock_bucket_updater_cls, mock_bump_data_version):
+    def test_disabled_honeypot_hits_do_not_update_activity_buckets(self, mock_factory, mock_scores, mock_bucket_updater_cls, mock_invalidate_trending_cache):
         """Hits from honeypots not ready for extraction must be excluded from bucket updates."""
         pipeline = self._create_pipeline_with_real_factory()
         pipeline.log = MagicMock()
@@ -136,7 +136,7 @@ class TestEdgeCases(E2ETestCase):
             MockElasticHit({"src_ip": "1.1.1.1", "type": "DisabledHoneypot"}),
             MockElasticHit({"src_ip": "2.2.2.2", "type": "EnabledHoneypot"}),
         ]
-        pipeline.elastic_repo.search.return_value = [hits]
+        self._mock_chunks(pipeline, [hits])
         pipeline.ioc_repo.is_empty.return_value = False
         pipeline.ioc_repo.is_ready_for_extraction.side_effect = lambda hp: hp == "EnabledHoneypot"
 
@@ -155,13 +155,13 @@ class TestEdgeCases(E2ETestCase):
         self.assertEqual(len(passed_hits), 1)
         self.assertEqual(passed_hits[0]["type"], "EnabledHoneypot")
         self.assertEqual(passed_hits[0]["src_ip"], "2.2.2.2")
-        mock_bump_data_version.assert_not_called()
+        mock_invalidate_trending_cache.assert_not_called()
 
-    @patch("greedybear.cronjobs.extraction.pipeline.Cache.bump_data_version")
+    @patch("greedybear.cronjobs.extraction.pipeline.invalidate_trending_cache")
     @patch("greedybear.cronjobs.extraction.pipeline.BucketUpdater")
     @patch("greedybear.cronjobs.extraction.pipeline.UpdateScores")
     @patch("greedybear.cronjobs.extraction.pipeline.ExtractionStrategyFactory")
-    def test_all_honeypots_disabled_skips_bucket_updates_entirely(self, mock_factory, mock_scores, mock_bucket_updater_cls, mock_bump_data_version):
+    def test_all_honeypots_disabled_skips_bucket_updates_entirely(self, mock_factory, mock_scores, mock_bucket_updater_cls, mock_invalidate_trending_cache):
         """When every honeypot in a chunk is disabled, no hits are collected and the trending cache is not invalidated."""
         pipeline = self._create_pipeline_with_real_factory()
         pipeline.log = MagicMock()
@@ -170,7 +170,7 @@ class TestEdgeCases(E2ETestCase):
             MockElasticHit({"src_ip": "1.1.1.1", "type": "DisabledA"}),
             MockElasticHit({"src_ip": "2.2.2.2", "type": "DisabledB"}),
         ]
-        pipeline.elastic_repo.search.return_value = [hits]
+        self._mock_chunks(pipeline, [hits])
         pipeline.ioc_repo.is_empty.return_value = False
         pipeline.ioc_repo.is_ready_for_extraction.return_value = False
 
@@ -181,7 +181,7 @@ class TestEdgeCases(E2ETestCase):
 
         bucket_updater.collect_hits.assert_not_called()
         mock_factory.return_value.get_strategy.assert_not_called()
-        mock_bump_data_version.assert_not_called()
+        mock_invalidate_trending_cache.assert_not_called()
 
 
 class TestLargeBatches(E2ETestCase):
@@ -208,7 +208,7 @@ class TestLargeBatches(E2ETestCase):
             )
             for i in range(100)
         ]
-        pipeline.elastic_repo.search.return_value = [hits]
+        self._mock_chunks(pipeline, [hits])
         pipeline.ioc_repo.is_empty.return_value = False
         pipeline.ioc_repo.is_ready_for_extraction.return_value = True
         pipeline.ioc_repo.get_ioc_by_name.return_value = None
@@ -231,16 +231,31 @@ class TestNoElasticsearch(E2ETestCase):
     @patch("greedybear.cronjobs.extraction.pipeline.SensorRepository")
     @patch("greedybear.cronjobs.extraction.pipeline.IocRepository")
     @patch("greedybear.cronjobs.extraction.pipeline.ElasticRepository")
-    def test_execute_returns_zero_when_search_yields_nothing(self, mock_elastic, mock_ioc, mock_sensor):
-        """execute() must return 0 when search yields no chunks (unavailable ES)."""
-        mock_elastic.return_value.search.return_value = iter([])
+    def test_execute_returns_zero_when_search_returns_nothing(self, mock_elastic, mock_ioc, mock_sensor):
+        """execute() must return 0 when a chunk contains no hits."""
+        pipeline = ExtractionPipeline()
+        pipeline.log = MagicMock()
+        self._mock_chunks(pipeline, [[]])
+
+        result = pipeline.execute()
+
+        self.assertEqual(result, 0)
+        mock_elastic.return_value.search.assert_called_once()
+
+    @patch("greedybear.cronjobs.extraction.pipeline.SensorRepository")
+    @patch("greedybear.cronjobs.extraction.pipeline.IocRepository")
+    @patch("greedybear.cronjobs.extraction.pipeline.ElasticRepository")
+    def test_execute_does_not_search_or_record_runs_when_elasticsearch_unavailable(self, mock_elastic, mock_ioc, mock_sensor):
+        """Without Elasticsearch there is no window to extract, so no run is recorded."""
+        mock_elastic.return_value.is_available = False
         pipeline = ExtractionPipeline()
         pipeline.log = MagicMock()
 
         result = pipeline.execute()
 
         self.assertEqual(result, 0)
-        mock_elastic.return_value.search.assert_called_once()
+        mock_elastic.return_value.search.assert_not_called()
+        self.assertFalse(ExtractionRun.objects.exists())
 
     @patch("greedybear.cronjobs.repositories.elastic.settings")
     def test_execute_returns_zero_with_real_repository_when_elasticsearch_unavailable(self, mock_settings):

@@ -8,8 +8,8 @@ from rest_framework.request import Request
 from rest_framework.test import APIClient, APIRequestFactory
 
 from api.views.feeds import AdvancedFeedView
-from greedybear.cache import Cache, build_versioned_key, invalidate_ioc_cache
-from greedybear.consts import API_CACHE_ALIAS, IOC_DATA_VERSION_KEY
+from greedybear.cache import Cache, build_versioned_key, invalidate_ioc_cache, invalidate_trending_cache
+from greedybear.consts import API_CACHE_ALIAS, IOC_DATA_VERSION_KEY, TRENDING_FEEDS_DATA_VERSION_KEY
 from greedybear.cronjobs.enrichment.base_enrichment import BaseEnrichmentJob
 from greedybear.cronjobs.repositories.tag import TagRepository
 from greedybear.models import IOC, IocType, Tag
@@ -112,6 +112,13 @@ class TestCache(CustomTestCase):
         before = self.cache.get_data_version(IOC_DATA_VERSION_KEY)
         invalidate_ioc_cache()
         self.assertEqual(self.cache.get_data_version(IOC_DATA_VERSION_KEY), before + 1)
+
+    def test_invalidate_trending_cache_bumps_only_trending_version(self):
+        ioc_before = self.cache.get_data_version(IOC_DATA_VERSION_KEY)
+        trending_before = self.cache.get_data_version(TRENDING_FEEDS_DATA_VERSION_KEY)
+        invalidate_trending_cache()
+        self.assertEqual(self.cache.get_data_version(TRENDING_FEEDS_DATA_VERSION_KEY), trending_before + 1)
+        self.assertEqual(self.cache.get_data_version(IOC_DATA_VERSION_KEY), ioc_before)
 
 
 @override_settings(CACHES=TEST_CACHES)
@@ -312,7 +319,7 @@ class FeedsCacheInvalidationPipelineTest(E2ETestCase):
     @patch("greedybear.cronjobs.extraction.pipeline.UpdateScores")
     def test_execute_does_not_bump_version_when_no_iocs(self, _mock_scores):
         pipeline = self._create_pipeline_with_real_factory()
-        pipeline.elastic_repo.search.return_value = []  # no chunks -> 0 IOCs -> no invalidation
+        self._mock_chunks(pipeline, [])  # no chunks -> 0 IOCs -> no invalidation
 
         before = self._data_version()
         count = pipeline.execute()
@@ -325,7 +332,7 @@ class FeedsCacheInvalidationPipelineTest(E2ETestCase):
     @patch("greedybear.cronjobs.extraction.pipeline.UpdateScores")
     def test_execute_bumps_version_when_iocs_processed(self, _mock_scores, mock_factory_cls, mock_bucket_cls):
         pipeline = self._create_pipeline_with_real_factory()
-        pipeline.elastic_repo.search.return_value = [[MockElasticHit({"src_ip": "1.2.3.4", "type": "Cowrie"})]]
+        self._mock_chunks(pipeline, [[MockElasticHit({"src_ip": "1.2.3.4", "type": "Cowrie"})]])
         pipeline.ioc_repo.is_ready_for_extraction.return_value = True
 
         # Strategy yields one IOC record -> invalidation

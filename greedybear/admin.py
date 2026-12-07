@@ -7,7 +7,7 @@ from django.db.models import Q
 from django.utils.html import format_html
 from django.utils.translation import ngettext
 
-from greedybear.cache import invalidate_ioc_cache
+from greedybear.cache import invalidate_ioc_cache, invalidate_trending_cache
 from greedybear.models import (
     IOC,
     APISource,
@@ -17,10 +17,12 @@ from greedybear.models import (
     Credential,
     DashboardConfig,
     EventStatus,
+    ExtractionRun,
     FireHolList,
     Honeypot,
     HoneypotPayload,
     MassScanner,
+    PayloadObservation,
     RawEvent,
     Sensor,
     Statistics,
@@ -35,10 +37,16 @@ MAX_LISTED_ITEMS = 6
 TITLE_MAX_CHARS = 2000
 
 
+def invalidate_api_caches() -> None:
+    """Invalidate the cached feeds, statistics and trending responses."""
+    invalidate_ioc_cache()
+    invalidate_trending_cache()
+
+
 class GreedyBearModelAdmin(admin.ModelAdmin):
     """Base admin class for all GreedyBear models.
 
-    Every admin write invalidates the IOC cache, so feeds and statistics
+    Every admin write invalidates the IOC and trending caches, so feeds and statistics
     reflect the change on the next request.
     """
 
@@ -47,15 +55,15 @@ class GreedyBearModelAdmin(admin.ModelAdmin):
     def save_related(self, request, form, formsets, change):
         # runs after save_model, once M2M fields and inlines are saved too
         super().save_related(request, form, formsets, change)
-        invalidate_ioc_cache()
+        invalidate_api_caches()
 
     def delete_model(self, request, obj):
         super().delete_model(request, obj)
-        invalidate_ioc_cache()
+        invalidate_api_caches()
 
     def delete_queryset(self, request, queryset):
         super().delete_queryset(request, queryset)
-        invalidate_ioc_cache()
+        invalidate_api_caches()
 
 
 def collapsed_list_display(attribute, description=None, max_items=MAX_LISTED_ITEMS):
@@ -295,7 +303,7 @@ class HoneypotAdmin(GreedyBearModelAdmin):
         number_updated = honeypots.update(active=False)
         # update() bypasses save_related, so invalidate explicitly
         if number_updated:
-            invalidate_ioc_cache()
+            invalidate_api_caches()
         self.message_user(
             request,
             ngettext(
@@ -313,7 +321,7 @@ class HoneypotAdmin(GreedyBearModelAdmin):
         honeypots = queryset.filter(enableable).all()
         number_updated = honeypots.update(active=True)
         if number_updated:
-            invalidate_ioc_cache()
+            invalidate_api_caches()
         self.message_user(
             request,
             ngettext(
@@ -365,6 +373,45 @@ class EventStatusAdmin(GreedyBearModelAdmin):
         return False
 
     def has_change_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(ExtractionRun)
+class ExtractionRunAdmin(GreedyBearModelAdmin):
+    list_display = [
+        "id",
+        "job_name",
+        "source",
+        "window_start",
+        "window_end",
+        "status",
+        "ioc_count",
+        "last_error",
+        "created_at",
+        "finished_at",
+    ]
+    list_filter = ["job_name", "status"]
+    readonly_fields = [
+        "job_name",
+        "source",
+        "window_start",
+        "window_end",
+        "status",
+        "ioc_count",
+        "last_error",
+        "created_at",
+        "finished_at",
+    ]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        # The latest run of a job holds its watermark: deleting it would extract
+        # that window again and count its IOCs twice. The cleanup job removes old runs.
         return False
 
 
@@ -431,6 +478,20 @@ class RawEventAdmin(GreedyBearModelAdmin):
         )
 
 
+class PayloadObservationInline(admin.TabularInline):
+    model = PayloadObservation
+    fields = ["sensor", "locator", "mtime"]
+    readonly_fields = fields
+    extra = 0
+    can_delete = False
+
+    def has_add_permission(self, request, obj=None) -> bool:
+        return False
+
+    def has_delete_permission(self, request, obj=None) -> bool:
+        return False
+
+
 @admin.register(HoneypotPayload)
 class HoneypotPayloadAdmin(GreedyBearModelAdmin):
     list_display = [
@@ -443,6 +504,7 @@ class HoneypotPayloadAdmin(GreedyBearModelAdmin):
     list_filter = ["source_honeypots", "mime_type"]
     readonly_fields = ["payload_file"]
     raw_id_fields = ["iocs"]
+    inlines = [PayloadObservationInline]
 
     @admin.display(description="Source Honeypots")
     def get_source_honeypots(self, obj):

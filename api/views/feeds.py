@@ -462,7 +462,7 @@ class TrendingFeedView(RequestLoggingMixin, QueryParamValidationMixin, CachedRes
             200: AdvancedFeedEnvelopeSerializer,
             400: OpenApiResponse(
                 description=(
-                    "Token is missing/revoked/badly signed, its decoded feed parameters are invalid, "
+                    "Token is missing/revoked/badly signed, its owner is deactivated, its decoded feed parameters are invalid, "
                     "or the query string has a parameter other than `page`/`page_size`."
                 )
             ),

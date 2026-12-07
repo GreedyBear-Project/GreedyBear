@@ -140,9 +140,14 @@ def _process_commands(ip_hits: list[Hit]) -> None:
     unique_commands: list[str] = []
     for hit in ip_hits:
         cmd = hit.get("_command")
-        if cmd and cmd.strip() and cmd not in seen:
+        if not cmd:
+            continue
+
+        cmd = cmd.strip()
+
+        if cmd and cmd not in seen:
             seen.add(cmd)
-            unique_commands.append(cmd.strip())
+            unique_commands.append(cmd)
 
     if not unique_commands:
         return
@@ -304,8 +309,8 @@ def process_incoming_event(source_id: int, task_id: str) -> None:
     processed_iocs = []
 
     try:
-        # fetching RawEvents
-        raw_events = list(RawEvent.objects.filter(batch=batch, processed=False).select_related("sensor"))
+        # Preserve chronological command order; pk makes equal timestamps deterministic.
+        raw_events = list(RawEvent.objects.filter(batch=batch, processed=False).select_related("sensor").order_by("timestamp", "pk"))
 
         if not raw_events:
             logger.warning(f"[task_id={task_id}] No unprocessed RawEvents — completing")
