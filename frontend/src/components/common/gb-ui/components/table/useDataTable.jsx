@@ -25,7 +25,9 @@ function useDataTable(
   modifier = defaultModifier,
 ) {
   // hook
-  const [params, tableInitialState, tableStateReducer] = useQueryParamsTable();
+  const [params, tableInitialState, tableStateReducer] = useQueryParamsTable(
+    toPassTableProps.columns,
+  );
 
   // state
   const [initialLoading, setInitialLoading] = React.useState(true);
@@ -55,6 +57,8 @@ function useDataTable(
             pageCount={data?.total_pages || 1}
             stateReducer={tableStateReducer}
             initialState={tableInitialState}
+            controlledPageIndex={tableInitialState.pageIndex}
+            controlledSorting={tableInitialState.sortBy}
             manualPagination
             manualFilters
             manualSortBy
