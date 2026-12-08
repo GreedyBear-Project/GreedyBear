@@ -92,7 +92,7 @@ JSON_BASE_FIELDS = (
     "protocols",
     "attacker_country",
     "attacker_country_code",
-    "autonomous_system_id",  # The related primary key is the ASN.
+    "autonomous_system_id",
     "tags",
 )
 JSON_VERBOSE_FIELDS = ("days_seen",)
