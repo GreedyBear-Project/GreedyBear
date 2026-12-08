@@ -15,7 +15,7 @@ from greedybear.cronjobs.exceptions import PayloadServerError, RecoverableError
 from greedybear.cronjobs.http_client import HttpClient
 from greedybear.cronjobs.repositories import ExtractionRunRepository, PayloadRepository, SensorRepository
 from greedybear.models import ExtractionJobName, ExtractionRunStatus, HoneypotPayload, PayloadObservation, Sensor
-from greedybear.utils import get_catch_up_window, split_time_window
+from greedybear.utils import get_catch_up_window, normalize_sha256, split_time_window
 
 
 class _DownloadStatus(Enum):
@@ -66,11 +66,11 @@ class PayloadExtractionJob(Cronjob):
     4. Checks quarantine disk usage against MAX_QUARANTINE_SIZE_GB before downloading.
     5. Downloads new payload files via ``/api/v1/payloads/download/{locator}``
        and saves them via QuarantineStorage.
-    6. Records metadata-only rows for any payload left undownloaded when the
+    5. Records metadata-only rows for any payload left undownloaded when the
        quota is reached or a download fails, so it is not lost with the
        extraction window.
-    7. Links every payload it records, downloaded or not, to the Cowrie sessions
-       and attacker IOCs that already transferred a file with the same SHA256.
+    6. Leaves IOC, honeypot, and Cowrie session relationships to event
+       processing.
 
     Payload servers are processed independently, and every server keeps its
     own watermark in the run history (ExtractionRun). A server that cannot be
@@ -343,17 +343,23 @@ class PayloadExtractionJob(Cronjob):
         Returns:
             list[dict]: The first payload for each SHA256, without the ones lacking a SHA256.
         """
-        # Keep only the first occurrence of each sha256 to avoid IntegrityError.
-        # Hashes are compared normalized, so entries differing only in case
-        # collapse into one instead of colliding on the constraint.
+        normalized_payloads = []
+        for payload in payloads:
+            raw_sha256 = payload.get("sha256")
+            try:
+                sha256 = normalize_sha256(raw_sha256)
+            except (TypeError, ValueError):
+                self.log.warning(f"Payload metadata has invalid SHA256 {raw_sha256!r}, skipping.")
+                continue
+            normalized_payloads.append({**payload, "sha256": sha256})
+
         seen = set()
         unique = []
-        for p in payloads:
-            raw_sha = p.get("sha256")
-            sha = raw_sha.lower() if raw_sha else None
-            if sha and sha not in seen:
-                seen.add(sha)
-                unique.append(p)
+        for payload in normalized_payloads:
+            sha256 = payload["sha256"]
+            if sha256 not in seen:
+                seen.add(sha256)
+                unique.append(payload)
         return unique
 
     def _quarantine_usage_bytes(self) -> int:
@@ -379,11 +385,6 @@ class PayloadExtractionJob(Cronjob):
         download fails. The row leaves ``payload_file`` empty to mark the
         payload as not yet downloaded, and its observation keeps the locator,
         which is the only handle the file can be fetched with later.
-
-        Each row is linked to the Cowrie sessions and attacker IOCs that already
-        transferred the same file, exactly as a downloaded payload would be. The
-        hash is what the join runs on, so a row without a file still carries the
-        attribution; the file only fills in later.
 
         Args:
             payloads: List of payload metadata dicts that were not downloaded.
@@ -413,10 +414,6 @@ class PayloadExtractionJob(Cronjob):
             )
             payload_obj, _ = self.payload_repo.upsert_metadata_only_payload(payload)
             self.payload_repo.record_observations([self._observation(payload_obj, source, payload_meta)])
-
-            linked = self.payload_repo.link_sessions_to_payload(payload_obj)
-            if linked:
-                self.log.info(f"Linked payload {sha256[:12]}… to {linked} cowrie session(s).")
             stored += 1
 
         if stored:
@@ -425,10 +422,8 @@ class PayloadExtractionJob(Cronjob):
 
     def _download_and_store(self, client: HttpClient, source: PayloadSource, payload_meta: dict) -> _DownloadStatus:
         """
-        Download a single payload file, create its database record (or upgrade
-        an existing hash-only stub with the real file), record the payload
-        server's observation of it, and link it to any Cowrie sessions that
-        already transferred the same file.
+        Download a single payload file and create its database record, or
+        upgrade an existing hash-only row with the real file.
 
         Args:
             client: HttpClient instance.
@@ -483,7 +478,4 @@ class PayloadExtractionJob(Cronjob):
 
         self.payload_repo.record_observations([self._observation(payload_obj, source, payload_meta)])
 
-        linked = self.payload_repo.link_sessions_to_payload(payload_obj)
-        if linked:
-            self.log.info(f"Linked payload {sha256[:12]}… to {linked} cowrie session(s).")
         return _DownloadStatus.DOWNLOADED
