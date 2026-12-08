@@ -398,13 +398,17 @@ class FeedsEnhancementsTestCase(CustomTestCase):
     # ── Advanced filtering ────────────────────────────────────────────────────
 
     def test_filter_by_asn(self):
-        """Filter by ASN returns only matching IOC."""
-        response = self.client.get("/api/feeds/advanced/?asn=11111")
-        self.assertEqual(response.status_code, 200)
-        iocs = response.json()["iocs"]
-        self.assertEqual(len(iocs), 1)
-        self.assertEqual(iocs[0]["value"], self.ioc.name)
-        self.assertEqual(iocs[0]["asn"], 11111)
+        """Return the matching IOC and its numeric ASN with either pagination setting."""
+        for paginate in ("false", "true"):
+            with self.subTest(paginate=paginate):
+                response = self.client.get(f"/api/feeds/advanced/?asn=11111&paginate={paginate}")
+                self.assertEqual(response.status_code, 200)
+                data = response.json()
+                iocs = data["results"]["iocs"] if paginate == "true" else data["iocs"]
+                self.assertEqual(len(iocs), 1)
+                self.assertEqual(iocs[0]["value"], self.ioc.name)
+                self.assertEqual(iocs[0]["asn"], 11111)
+                self.assertNotIn("autonomous_system_id", iocs[0])
 
     def test_filter_by_min_score(self):
         """Filter by min_score=0.5 excludes low-score IOC."""

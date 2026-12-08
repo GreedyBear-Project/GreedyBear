@@ -87,6 +87,16 @@ class TestFeatExtraction(CustomTestCase):
         data = get_current_data()
         self.assertEqual(len(data), 3)
 
+    def test_feature_extraction_without_asn(self):
+        self.ioc.autonomous_system = None
+        self.ioc.save(update_fields=["autonomous_system"])
+
+        data = get_current_data()
+        ioc = next(row for row in data if row["value"] == self.ioc.name)
+        self.assertIsNone(ioc["asn"])
+        features = get_features([ioc], datetime.now().strftime("%Y-%m-%d"))
+        self.assertEqual(features["asn"].tolist(), ["None"])
+
     def test_feature_extraction(self):
         """Test with sample IoCs"""
         today = datetime.now().strftime("%Y-%m-%d")

@@ -92,7 +92,7 @@ JSON_BASE_FIELDS = (
     "protocols",
     "attacker_country",
     "attacker_country_code",
-    "autonomous_system",
+    "autonomous_system_id",  # The related primary key is the ASN.
     "tags",
 )
 JSON_VERBOSE_FIELDS = ("days_seen",)
@@ -165,14 +165,14 @@ def stream_ioc_objects(iocs, verbose=False, include_sensors=False):
             "last_seen": ioc["last_seen"].strftime("%Y-%m-%d"),
             "feed_type": ioc_feed_type,
             "destination_port_count": len(ioc.get("destination_ports", [])),
-            "asn": ioc.get("autonomous_system", ""),
+            "asn": ioc.get("autonomous_system_id"),
             "tags": ioc.pop("tags_json", []),
             **({"sensors": ioc.pop("sensors_json", [])} if has_sensors_annotation else {}),
         }
 
         if not verbose:
             data_.pop("destination_ports", None)
-        data_.pop("autonomous_system", None)
+        data_.pop("autonomous_system_id", None)
         data_.pop("honeypot_names", None)
         data_.pop("id", None)
         yield data_
