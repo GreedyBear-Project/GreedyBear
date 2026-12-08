@@ -94,6 +94,13 @@ class EnrichmentViewTestCase(CustomTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["found"], False)
 
+    def test_uppercase_domain_finds_lowercase_ioc(self):
+        response = self.client.get("/api/enrichment", {"query": self.ioc_domain.name.upper()})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["found"])
+        self.assertEqual(response.json()["query"], self.ioc_domain.name)
+
     def test_enrichment_normalizes_ipv6_query(self):
         """Equivalent IPv6 spellings find the IOC stored in normalized form."""
         IOC.objects.create(
