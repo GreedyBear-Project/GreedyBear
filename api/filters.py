@@ -31,7 +31,7 @@ class FeedsFilterSet(django_filters.FilterSet):
         fields = []
 
     def filter_queryset(self, queryset: QuerySet) -> QuerySet:
-        """Match tags without limiting the tags included in the feed."""
+        """Match the supplied key and value on the same tag without limiting the tags included in the feed."""
         queryset = super().filter_queryset(queryset)
         tag_filters = {}
         if key := self.data.get("tag_key"):
