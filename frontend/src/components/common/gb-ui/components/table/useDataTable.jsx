@@ -58,6 +58,7 @@ function useDataTable(
             stateReducer={tableStateReducer}
             initialState={tableInitialState}
             controlledPageIndex={tableInitialState.pageIndex}
+            controlledSorting={tableInitialState.sortBy}
             manualPagination
             manualFilters
             manualSortBy

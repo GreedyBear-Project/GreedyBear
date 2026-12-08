@@ -53,7 +53,21 @@ export function useTableFilters(defaultValues) {
     },
     [defaultValues, updateSearchParams],
   );
-  return [filters, applyFilters];
+  const resetFilters = React.useCallback(
+    () =>
+      updateSearchParams({}, [
+        "page",
+        "ordering",
+        ...Object.keys(defaultValues),
+      ]),
+    [defaultValues, updateSearchParams],
+  );
+  return {
+    filters,
+    applyFilters,
+    resetFilters,
+    hasOrdering: searchParams.has("ordering"),
+  };
 }
 
 function useQueryParamsTable(columns) {
@@ -89,13 +103,11 @@ function useQueryParamsTable(columns) {
       ]),
     500,
   );
-  const onTableSortDebounced = useAsyncDebounce(
-    (sortBy) =>
-      updateSearchParams(
-        sortBy.length ? { ordering: serializeSortByParams(sortBy) } : {},
-        ["ordering"],
-      ),
-    500,
+  const onTableSortChange = useAsyncDebounce((sortBy) =>
+    updateSearchParams(
+      sortBy.length ? { ordering: serializeSortByParams(sortBy) } : {},
+      ["ordering"],
+    ),
   );
 
   const tableStateReducer = React.useCallback(
@@ -115,7 +127,7 @@ function useQueryParamsTable(columns) {
           onTableFilterDebounced(filters);
           break;
         case "toggleSortBy":
-          onTableSortDebounced(sortBy);
+          onTableSortChange(sortBy);
           break;
         default:
           break;
@@ -123,7 +135,7 @@ function useQueryParamsTable(columns) {
 
       return newState;
     },
-    [onPageChange, onTableFilterDebounced, onTableSortDebounced],
+    [onPageChange, onTableFilterDebounced, onTableSortChange],
   );
 
   return [params, tableInitialState, tableStateReducer];

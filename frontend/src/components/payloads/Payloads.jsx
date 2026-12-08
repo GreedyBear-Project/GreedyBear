@@ -59,7 +59,8 @@ function Payloads() {
     React.useCallback((s) => s.canDownloadPayloads, []),
   );
 
-  const [filters, applyFilters] = useTableFilters(DEFAULT_VALUES);
+  const { filters, applyFilters, resetFilters, hasOrdering } =
+    useTableFilters(DEFAULT_VALUES);
   const [payloadsData, setPayloadsData] = React.useState(null);
 
   const [honeypots, Loader] = useAxiosComponentLoader({
@@ -158,12 +159,12 @@ function Payloads() {
                           <Button
                             color="primary"
                             outline
-                            disabled={isDefault}
+                            disabled={isDefault && !hasOrdering}
                             title="Reset filters"
                             aria-label="Reset filters"
                             onClick={() => {
                               formik.resetForm({ values: DEFAULT_VALUES });
-                              applyFilters(DEFAULT_VALUES);
+                              resetFilters();
                             }}
                           >
                             <MdFilterAltOff />

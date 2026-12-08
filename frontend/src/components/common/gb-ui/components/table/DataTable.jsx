@@ -101,6 +101,7 @@ function DataTable({
   manualSortBy = false,
   pageCount = undefined,
   controlledPageIndex = undefined,
+  controlledSorting = undefined,
 }) {
   const config = React.useMemo(
     () => ({ ...defaultConfig, ...userConfig }),
@@ -215,7 +216,11 @@ function DataTable({
     // expandable tables (e.g. alerts with a SubComponent) behave like v8.
     enableExpanding: config?.enableExpanded,
     getRowCanExpand: () => true,
-    state: { ...tableState, pagination },
+    state: {
+      ...tableState,
+      pagination,
+      sorting: controlledSorting ?? tableState.sorting,
+    },
     pageCount,
     manualPagination,
     manualFiltering: manualFilters,
@@ -262,7 +267,7 @@ function DataTable({
           ...previousState,
           sorting:
             typeof updater === "function"
-              ? updater(previousState.sorting)
+              ? updater(controlledSorting ?? previousState.sorting)
               : updater,
         }),
         { type: "toggleSortBy" },

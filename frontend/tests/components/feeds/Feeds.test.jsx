@@ -320,6 +320,45 @@ describe("Feeds component", () => {
       });
     });
 
+    test.each([
+      ["sorting only", "/"],
+      ["sorting and a filter on page 2", "/?attack_type=scanner&page=2"],
+    ])("clears %s when reset", async (_case, url) => {
+      window.history.replaceState({}, "", url);
+      const user = userEvent.setup();
+      render(
+        <BrowserRouter>
+          <Feeds />
+        </BrowserRouter>,
+      );
+
+      const sortHeader = () =>
+        screen.getByRole("columnheader", { name: "Last Seen" });
+      await user.click(
+        within(sortHeader()).getByRole("button", { name: "Last Seen" }),
+      );
+      await waitFor(() => {
+        expect(
+          new URLSearchParams(window.location.search).has("ordering"),
+        ).toBe(true);
+        expect(sortHeader()).toHaveClass("text-primary");
+      });
+
+      const resetButton = screen.getByRole("button", { name: "Reset filters" });
+      expect(resetButton).toBeEnabled();
+      await user.click(resetButton);
+
+      await waitFor(() => {
+        expect(window.location.search).toBe("");
+        expect(screen.getByLabelText("Attack type:")).toHaveValue("all");
+        expect(sortHeader()).not.toHaveClass("text-primary");
+        expect(resetButton).toBeDisabled();
+        const { params } = useAxios.mock.lastCall[0];
+        expect(params).toMatchObject({ page: 1, attack_type: "all" });
+        expect(params).not.toHaveProperty("ordering");
+      });
+    });
+
     test("resets all filters to defaults and disables itself when clicked", async () => {
       const user = userEvent.setup();
       render(

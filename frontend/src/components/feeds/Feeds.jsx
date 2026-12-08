@@ -95,7 +95,8 @@ function FeedsTable({ tableParams, onDataLoad, onSortChange }) {
 }
 
 export default function Feeds() {
-  const [filters, applyFilters] = useTableFilters(DEFAULT_VALUES);
+  const { filters, applyFilters, resetFilters, hasOrdering } =
+    useTableFilters(DEFAULT_VALUES);
   const [feedsData, setFeedsData] = React.useState(null);
   const rawDataUrl = `${FEEDS_BASE_URI}/${filters.feed_type}/${filters.attack_type}/${filters.prioritize}.json?ioc_type=${filters.ioc_type}`;
   const isDefault = Object.entries(DEFAULT_VALUES).every(
@@ -277,14 +278,14 @@ export default function Feeds() {
                             <Button
                               color="primary"
                               outline
-                              disabled={isDefault}
+                              disabled={isDefault && !hasOrdering}
                               title="Reset filters"
                               aria-label="Reset filters"
                               onClick={() => {
                                 formik.resetForm({
                                   values: DEFAULT_VALUES,
                                 });
-                                applyFilters(DEFAULT_VALUES);
+                                resetFilters();
                               }}
                             >
                               <MdFilterAltOff />
