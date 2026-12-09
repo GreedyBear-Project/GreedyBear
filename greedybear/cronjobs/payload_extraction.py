@@ -1,15 +1,16 @@
 # This file is a part of GreedyBear https://github.com/honeynet/GreedyBear
 # See the file 'LICENSE' for copying permission.
 
+import os
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
-from tempfile import SpooledTemporaryFile
+from tempfile import mkstemp
+from typing import BinaryIO
 
 import requests
 from django.conf import settings
-from django.core.files.base import File
 
 from greedybear.cronjobs.base import Cronjob
 from greedybear.cronjobs.exceptions import PayloadServerError, RecoverableError
@@ -88,8 +89,6 @@ class PayloadExtractionJob(Cronjob):
     # Timeout for individual file download requests (seconds).
     DOWNLOAD_TIMEOUT = 120
     DOWNLOAD_CHUNK_SIZE = 64 * 1024
-    # Bigger downloads go to a temp file instead of memory.
-    DOWNLOAD_SPOOL_SIZE = 10 * 1024**2
 
     def __init__(self, payload_repo: PayloadRepository | None = None, run_repo: ExtractionRunRepository | None = None):
         super().__init__()
@@ -429,7 +428,7 @@ class PayloadExtractionJob(Cronjob):
             self.log.info(f"Stored metadata for {stored} payload(s) from {source} that were not downloaded.")
         return stored
 
-    def _read_limited(self, response: requests.Response, buffer: SpooledTemporaryFile, max_bytes: int) -> int | None:
+    def _read_limited(self, response: requests.Response, buffer: BinaryIO, max_bytes: int) -> int | None:
         """Write the response into buffer and return its size, or None if it's bigger than max_bytes."""
         content_length = response.headers.get("Content-Length", "")
         if content_length.isdigit() and int(content_length) > max_bytes:
@@ -476,19 +475,25 @@ class PayloadExtractionJob(Cronjob):
         download_url = f"{source.url.rstrip('/')}/api/v1/payloads/download/{locator}"
         headers = self._build_auth_headers(source)
 
-        with SpooledTemporaryFile(max_size=self.DOWNLOAD_SPOOL_SIZE) as buffer:
-            try:
-                response = client.get(download_url, timeout=self.DOWNLOAD_TIMEOUT, headers=headers, verify=False, stream=True)
+        # The partial file stays inside the quarantine dir, live malware should never sit anywhere else.
+        storage = HoneypotPayload._meta.get_field("payload_file").storage
+        Path(storage.location).mkdir(parents=True, exist_ok=True)
+        fd, name = mkstemp(dir=storage.location, suffix=".part")
+        partial_path = Path(name)
+        try:
+            with os.fdopen(fd, "wb") as partial:
                 try:
-                    size = self._read_limited(response, buffer, max_bytes)
-                finally:
-                    response.close()
-            except (requests.ConnectionError, requests.Timeout):
-                self.log.exception(f"Failed to download payload {sha256[:12]}… from {source}")
-                return _DownloadStatus.SOURCE_UNREACHABLE
-            except requests.RequestException:
-                self.log.exception(f"Failed to download payload {sha256[:12]}… from {source}")
-                return _DownloadStatus.FAILED
+                    response = client.get(download_url, timeout=self.DOWNLOAD_TIMEOUT, headers=headers, verify=False, stream=True)
+                    try:
+                        size = self._read_limited(response, partial, max_bytes)
+                    finally:
+                        response.close()
+                except (requests.ConnectionError, requests.Timeout):
+                    self.log.exception(f"Failed to download payload {sha256[:12]}… from {source}")
+                    return _DownloadStatus.SOURCE_UNREACHABLE
+                except requests.RequestException:
+                    self.log.exception(f"Failed to download payload {sha256[:12]}… from {source}")
+                    return _DownloadStatus.FAILED
 
             if size is None:
                 self.log.warning(f"Payload {sha256[:12]}… does not fit in the {max_bytes} bytes left in quarantine, download stopped.")
@@ -504,11 +509,14 @@ class PayloadExtractionJob(Cronjob):
             )
             payload_obj, created = self.payload_repo.upsert_downloaded_payload(payload)
 
-            # Save the binary content via QuarantineStorage.
-            buffer.seek(0)
             filename = f"{sha256}.vir"
-            payload_obj.payload_file.save(filename, File(buffer), save=False)
+            if storage.file_permissions_mode is not None:
+                partial_path.chmod(storage.file_permissions_mode)
+            partial_path.replace(storage.path(filename))
+            payload_obj.payload_file.name = filename
             payload_obj.save()
+        finally:
+            partial_path.unlink(missing_ok=True)
 
         if created:
             self.log.info(f"Stored new payload {sha256[:12]}… ({size} bytes) from {source}.")

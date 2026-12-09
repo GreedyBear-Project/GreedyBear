@@ -1,5 +1,7 @@
 import hashlib
 from datetime import datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, Mock, patch
 from urllib.parse import urlsplit
 
@@ -22,6 +24,7 @@ from greedybear.models import (
 from . import CustomTestCase, make_api_source, make_sensor
 
 QUOTA_BYTES = int(0.001 * 1024**3)
+QUARANTINE_STORAGE = HoneypotPayload._meta.get_field("payload_file").storage
 
 
 def download_response(content: bytes, headers: dict | None = None) -> Mock:
@@ -335,7 +338,12 @@ class TestPayloadExtractionJob(CustomTestCase):
         self.assertFalse(deferred.payload_file)
         self.assertEqual(self._locator("b" * 64), "cowrie/bbb")
 
+    def _quarantine_files(self):
+        return sorted(f.name for f in Path(self.quarantine_dir).iterdir())
+
     def _run_with_quota_left(self, mock_http_class, mock_usage, listing, downloads, remaining):
+        self.quarantine_dir = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(QUARANTINE_STORAGE, "location", self.quarantine_dir))
         mock_client = MagicMock()
         mock_http_class.return_value.__enter__ = Mock(return_value=mock_client)
         mock_http_class.return_value.__exit__ = Mock(return_value=False)
@@ -370,6 +378,7 @@ class TestPayloadExtractionJob(CustomTestCase):
         response.iter_content.assert_not_called()
         response.close.assert_called_once()
         self.assertFalse(HoneypotPayload.objects.get(sha256="a" * 64).payload_file)
+        self.assertEqual(self._quarantine_files(), [])
 
     @override_settings(TPOT_PAYLOAD_SERVER_URL="http://payload-server:8000", TPOT_PAYLOAD_SERVER_API_KEY="", MAX_QUARANTINE_SIZE_GB=0.001)
     @patch("greedybear.cronjobs.payload_extraction.PayloadExtractionJob._quarantine_usage_bytes")
@@ -381,6 +390,7 @@ class TestPayloadExtractionJob(CustomTestCase):
 
         response.close.assert_called_once()
         self.assertFalse(HoneypotPayload.objects.get(sha256="a" * 64).payload_file)
+        self.assertEqual(self._quarantine_files(), [])
 
     @override_settings(TPOT_PAYLOAD_SERVER_URL="http://payload-server:8000", TPOT_PAYLOAD_SERVER_API_KEY="", MAX_QUARANTINE_SIZE_GB=0.001)
     @patch("greedybear.cronjobs.payload_extraction.PayloadExtractionJob._quarantine_usage_bytes")
@@ -391,6 +401,26 @@ class TestPayloadExtractionJob(CustomTestCase):
         self._run_with_quota_left(mock_http_class, mock_usage, [{"sha256": "a" * 64, "locator": "cowrie/aaa"}], [response], remaining=4)
 
         self.assertFalse(HoneypotPayload.objects.get(sha256="a" * 64).payload_file)
+        self.assertEqual(self._quarantine_files(), [])
+
+    @override_settings(TPOT_PAYLOAD_SERVER_URL="http://payload-server:8000", TPOT_PAYLOAD_SERVER_API_KEY="", MAX_QUARANTINE_SIZE_GB=0.001)
+    @patch("greedybear.cronjobs.payload_extraction.PayloadExtractionJob._quarantine_usage_bytes")
+    @patch("greedybear.cronjobs.payload_extraction.HttpClient")
+    def test_download_failing_midway_leaves_no_partial_file(self, mock_http_class, mock_usage):
+        """A download that breaks off halfway is kept as metadata and its partial file is removed."""
+
+        def broken_stream(chunk_size):
+            yield b"\x00\x00"
+            raise requests.exceptions.ChunkedEncodingError("connection broken")
+
+        response = download_response(b"")
+        response.iter_content.side_effect = broken_stream
+        self._run_with_quota_left(mock_http_class, mock_usage, [{"sha256": "a" * 64, "locator": "cowrie/aaa"}], [response], remaining=4)
+
+        obj = HoneypotPayload.objects.get(sha256="a" * 64)
+        self.assertFalse(obj.payload_file)
+        self.assertEqual(self._locator("a" * 64), "cowrie/aaa")
+        self.assertEqual(self._quarantine_files(), [])
 
     @override_settings(TPOT_PAYLOAD_SERVER_URL="http://payload-server:8000", TPOT_PAYLOAD_SERVER_API_KEY="", MAX_QUARANTINE_SIZE_GB=0.001)
     @patch("greedybear.cronjobs.payload_extraction.PayloadExtractionJob._quarantine_usage_bytes")
@@ -403,6 +433,7 @@ class TestPayloadExtractionJob(CustomTestCase):
         obj = HoneypotPayload.objects.get(sha256="a" * 64)
         self.assertTrue(obj.payload_file)
         self.assertEqual(obj.size, 4)
+        self.assertEqual(self._quarantine_files(), [f"{'a' * 64}.vir"])
         with obj.payload_file.open("rb") as f:
             self.assertEqual(f.read(), b"\x01\x02\x03\x04")
 
