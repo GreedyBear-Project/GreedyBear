@@ -446,3 +446,12 @@ class HoneypotPayloadSerializerTestCase(CustomTestCase):
             sorted([f"{self.cowrie_session.session_id:x}", f"{self.cowrie_session_2.session_id:x}"]),
         )
         self.assertEqual(data["iocs"], [])
+
+    def test_has_file_reflects_payload_file(self):
+        metadata_only = HoneypotPayload.objects.create(sha256="d" * 64)
+        null_file = HoneypotPayload.objects.create(sha256="f" * 64, payload_file=None)
+        with_file = HoneypotPayload.objects.create(sha256="e" * 64, payload_file="sample.vir")
+
+        self.assertIs(HoneypotPayloadSerializer(metadata_only).data["has_file"], False)
+        self.assertIs(HoneypotPayloadSerializer(null_file).data["has_file"], False)
+        self.assertIs(HoneypotPayloadSerializer(with_file).data["has_file"], True)

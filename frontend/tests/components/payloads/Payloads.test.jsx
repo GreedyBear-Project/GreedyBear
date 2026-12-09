@@ -19,6 +19,7 @@ const fixture = vi.hoisted(() => ({
       sha1: "c".repeat(40),
       mime_type: "application/x-dosexec",
       size: 1234,
+      has_file: true,
       source_honeypots: ["Cowrie"],
       iocs: [],
       cowrie_sessions: [],
@@ -99,6 +100,60 @@ describe("Payloads", () => {
     renderPage();
     await screen.findByText(SHA);
     expect(screen.queryByRole("link", { name: "Download" })).toBeNull();
+  });
+
+  test("shows disabled Unavailable button when payload has no file", async () => {
+    const metadataOnlySha = "d".repeat(64);
+    axiosHooks.mockReturnValue([
+      {
+        data: {
+          count: 2,
+          total_pages: 1,
+          results: [
+            {
+              id: 2,
+              sha256: metadataOnlySha,
+              md5: "",
+              sha1: "",
+              mime_type: "",
+              size: null,
+              has_file: false,
+              source_honeypots: ["Cowrie"],
+              iocs: [],
+              cowrie_sessions: [],
+            },
+            ...fixture.results,
+          ],
+        },
+        loading: false,
+        error: undefined,
+      },
+      vi.fn(),
+    ]);
+
+    try {
+      renderPage();
+      const metadataRow = (await screen.findByText(metadataOnlySha)).closest(
+        "tr",
+      );
+      expect(
+        within(metadataRow).queryByRole("link", { name: "Download" }),
+      ).toBeNull();
+      const unavailableBtn = within(metadataRow).getByRole("button", {
+        name: "Unavailable",
+      });
+      expect(unavailableBtn).toBeDisabled();
+
+      const downloadableRow = screen.getByText(SHA).closest("tr");
+      expect(
+        within(downloadableRow).getByRole("link", { name: "Download" }),
+      ).toHaveAttribute("href", `/api/payloads/${SHA}/download`);
+    } finally {
+      axiosHooks.mockReturnValue([
+        { data: fixture, loading: false, error: undefined },
+        vi.fn(),
+      ]);
+    }
   });
 
   test("honeypot dropdown lists the active honeypots", async () => {
