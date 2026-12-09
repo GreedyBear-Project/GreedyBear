@@ -476,7 +476,7 @@ class PayloadExtractionJob(Cronjob):
         headers = self._build_auth_headers(source)
 
         # The partial file stays inside the quarantine dir, live malware should never sit anywhere else.
-        storage = HoneypotPayload._meta.get_field("payload_file").storage
+        storage = HoneypotPayload._meta.get_field("payload_file").storage  # ty: ignore[unresolved-attribute]
         Path(storage.location).mkdir(parents=True, exist_ok=True)
         fd, name = mkstemp(dir=storage.location, suffix=".part")
         partial_path = Path(name)
