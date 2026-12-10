@@ -71,9 +71,11 @@ MASS_SCANNER_DOMAINS = frozenset(
     {
         "shodan.io",
         "censys.io",
+        "censys-scanner.com",
         "onyphe.net",
         "binaryedge.io",
         "shadowserver.org",
+        "shadowserver.io",
         "internet-census.org",
         "stretchoid.com",
         "internet-measurement.com",
