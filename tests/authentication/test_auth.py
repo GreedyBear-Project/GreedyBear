@@ -3,6 +3,7 @@ from unittest.mock import patch
 from django.contrib.auth import get_user_model
 from django.core import mail
 from django.core.cache import cache
+from django.db import DatabaseError
 from django.test import tag
 from durin.models import AuthToken, Client
 from rest_email_auth.models import EmailConfirmation, PasswordResetToken
@@ -613,3 +614,15 @@ class AdminSessionTestCase(CustomOAuthTestCase):
         self.assertEqual(other.get(self.admin_uri).status_code, 302)
         self.assertEqual(current.get(self.admin_uri).status_code, 200)
         self.assertEqual(AuthToken.objects.filter(user=self.user).count(), 1)
+
+    def test_register_profile_failure_rolls_back_user(self):
+        with (
+            patch(
+                "authentication.serializers.UserProfileSerializer.save",
+                side_effect=DatabaseError("boom"),
+            ),
+            self.assertRaises(DatabaseError),
+        ):
+            self.client.post(register_uri, self.testregisteruser, format="json")
+
+        self.assertFalse(User.objects.filter(username=self.testregisteruser["username"]).exists())
