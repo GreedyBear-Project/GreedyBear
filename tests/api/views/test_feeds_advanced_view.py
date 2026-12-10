@@ -128,6 +128,19 @@ class FeedsAdvancedViewTestCase(CustomTestCase):
         self.assertEqual(response.json()["count"], 3)
         self.assertEqual(response.json()["total_pages"], 1)
 
+    def test_200_feeds_include_reputation_blank_entry_includes_unlabelled_iocs(self):
+        """A blank entry, e.g. the trailing `;` in `mass scanner;`, stands for IOCs without reputation."""
+        response = self.client.get("/api/feeds/advanced/?include_reputation=mass%20scanner;")
+        self.assertEqual(response.status_code, 200)
+        values = {ioc["value"] for ioc in response.json()["iocs"]}
+        self.assertEqual(values, {self.ioc.name, self.ioc_2.name, self.ioc_domain.name})
+
+    def test_200_feeds_exclude_reputation_blank_entry_excludes_unlabelled_iocs(self):
+        response = self.client.get("/api/feeds/advanced/?exclude_reputation=tor%20exit;")
+        self.assertEqual(response.status_code, 200)
+        values = {ioc["value"] for ioc in response.json()["iocs"]}
+        self.assertEqual(values, {self.ioc_2.name})
+
     def test_400_feeds_pagination(self):
         response = self.client.get("/api/feeds/advanced/?paginate=true&page_size=10&page=1&attack_type=test")
         self.assertEqual(response.status_code, 400)
