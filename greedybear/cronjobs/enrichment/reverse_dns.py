@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from django.db.models import F
 
+from greedybear.cache import invalidate_ioc_cache
 from greedybear.consts import MASS_SCANNER_DOMAINS
 from greedybear.cronjobs.enrichment.base_enrichment import BaseEnrichmentJob
 from greedybear.cronjobs.repositories import IocRepository
@@ -104,6 +105,8 @@ class ReverseDNSCron(BaseEnrichmentJob):
         if matched_ips:
             updated_count = self.ioc_repo.bulk_update_ioc_reputation(matched_ips, IpReputation.MASS_SCANNER.value)
             self.log.info(f"Marked {updated_count} IPs as mass scanners from stored PTR records")
+            # run() may return before _write_tags(), which otherwise clears the cache.
+            invalidate_ioc_cache()
 
     def _get_candidates(self):
         """
