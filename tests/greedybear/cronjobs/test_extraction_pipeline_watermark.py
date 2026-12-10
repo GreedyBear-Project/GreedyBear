@@ -33,11 +33,9 @@ def cowrie_chunk(sensor_ip: str = "10.0.0.1") -> list[MockElasticHit]:
     return [MockElasticHit({"src_ip": "1.2.3.4", "type": "Cowrie", "t-pot_ip_ext": sensor_ip})]
 
 
-@patch("greedybear.cronjobs.extraction.pipeline.EXTRACTION_INTERVAL", 10)
-@patch("greedybear.cronjobs.extraction.pipeline.INITIAL_EXTRACTION_TIMESPAN", 60 * 24 * 3)
-@patch("greedybear.cronjobs.extraction.pipeline.UpdateScores")
-@patch("greedybear.cronjobs.extraction.pipeline.ExtractionStrategyFactory")
-class TestExtractionWatermark(ExtractionTestCase):
+class PipelineRunTestCase(ExtractionTestCase):
+    """Helpers to run the pipeline at a given time against the database."""
+
     def _create_pipeline(self) -> ExtractionPipeline:
         with patch("greedybear.cronjobs.extraction.pipeline.ElasticRepository"):
             pipeline = ExtractionPipeline()
@@ -74,6 +72,15 @@ class TestExtractionWatermark(ExtractionTestCase):
 
     def _watermark(self) -> datetime:
         return max(ExtractionRun.objects.filter(job_name=ExtractionJobName.EXTRACTION).values_list("window_end", flat=True))
+
+
+@patch("greedybear.cronjobs.extraction.pipeline.EXTRACTION_DELAY_SECONDS", 0)
+@patch("greedybear.cronjobs.extraction.pipeline.EXTRACTION_INTERVAL", 10)
+@patch("greedybear.cronjobs.extraction.pipeline.INITIAL_EXTRACTION_TIMESPAN", 60 * 24 * 3)
+@patch("greedybear.cronjobs.extraction.pipeline.UpdateScores")
+@patch("greedybear.cronjobs.extraction.pipeline.ExtractionStrategyFactory")
+class TestExtractionWatermark(PipelineRunTestCase):
+    """Watermark tests without the delay for late hits (see TestExtractionDelay)."""
 
     def test_successful_run_advances_watermark_to_window_end(self, mock_factory, mock_scores):
         self._mock_strategies(mock_factory)
@@ -314,3 +321,93 @@ class TestExtractionWatermark(ExtractionTestCase):
         # Everything up to 00:00 is extracted, so this run has an empty window and returns early.
         self._execute(pipeline, datetime(2025, 1, 10, 0, 5))
         self.assertFalse(pipeline.day_completed)
+
+
+@patch("greedybear.cronjobs.extraction.pipeline.EXTRACTION_DELAY_SECONDS", 30)
+@patch("greedybear.cronjobs.extraction.pipeline.EXTRACTION_INTERVAL", 10)
+@patch("greedybear.cronjobs.extraction.pipeline.INITIAL_EXTRACTION_TIMESPAN", 60 * 24 * 3)
+@patch("greedybear.cronjobs.extraction.pipeline.UpdateScores")
+@patch("greedybear.cronjobs.extraction.pipeline.ExtractionStrategyFactory")
+class TestExtractionDelay(PipelineRunTestCase):
+    """Hits become searchable in Elasticsearch a few seconds after they happened."""
+
+    def _late_indexing_search(self, docs: list[tuple[datetime, datetime, str]], now_of_run: list[datetime], found: list[str]):
+        """
+        Fake Elasticsearch search: a hit is only returned once the run starts after it became searchable.
+
+        Args:
+            docs: (@timestamp, searchable from, src_ip) of every hit.
+            now_of_run: Holds the start time of the current run as its only element.
+            found: Collects the src_ip of every returned hit.
+        """
+
+        def search(window_start, window_end):
+            hits = [
+                MockElasticHit({"@timestamp": timestamp.isoformat(), "src_ip": src_ip, "type": "Cowrie", "t-pot_ip_ext": "10.0.0.1"})
+                for timestamp, searchable_from, src_ip in docs
+                if window_start <= timestamp < window_end and searchable_from <= now_of_run[0]
+            ]
+            found.extend(hit["src_ip"] for hit in hits)
+            return hits
+
+        return search
+
+    def test_hit_indexed_late_is_extracted_by_the_next_run(self, mock_factory, mock_scores):
+        self._mock_strategies(mock_factory)
+        self._set_watermark(datetime(2025, 1, 10, 11, 9, 30))
+        docs = [
+            (datetime(2025, 1, 10, 11, 15, 0), datetime(2025, 1, 10, 11, 15, 6), "1.1.1.1"),
+            # happened 2 seconds before the boundary, searchable only after the run at the boundary started
+            (datetime(2025, 1, 10, 11, 19, 58), datetime(2025, 1, 10, 11, 20, 6), "2.2.2.2"),
+        ]
+        now_of_run, found = [None], []
+        pipeline = self._create_pipeline()
+        pipeline.elastic_repo.search.side_effect = self._late_indexing_search(docs, now_of_run, found)
+
+        for now in (datetime(2025, 1, 10, 11, 20, 3), datetime(2025, 1, 10, 11, 30, 3)):
+            now_of_run[0] = now
+            self._execute(pipeline, now)
+
+        self.assertEqual(found, ["1.1.1.1", "2.2.2.2"])
+        searched_windows = [c.args for c in pipeline.elastic_repo.search.call_args_list]
+        self.assertEqual(
+            searched_windows,
+            [
+                (datetime(2025, 1, 10, 11, 9, 30), datetime(2025, 1, 10, 11, 19, 30)),
+                (datetime(2025, 1, 10, 11, 19, 30), datetime(2025, 1, 10, 11, 29, 30)),
+            ],
+        )
+        self.assertEqual(self._watermark(), datetime(2025, 1, 10, 11, 29, 30))
+
+    def test_day_is_completed_by_the_run_after_midnight(self, mock_factory, mock_scores):
+        """The run at 00:00 stops 30 seconds before midnight, so the run at 00:10 completes the day."""
+        self._mock_strategies(mock_factory)
+        self._set_watermark(datetime(2025, 1, 9, 23, 49, 30))
+        pipeline = self._create_pipeline()
+        pipeline.elastic_repo.search.return_value = []
+
+        self._execute(pipeline, datetime(2025, 1, 10, 0, 0, 3))
+        self.assertFalse(pipeline.day_completed)
+        self.assertEqual(self._watermark(), datetime(2025, 1, 9, 23, 59, 30))
+
+        self._execute(pipeline, datetime(2025, 1, 10, 0, 10, 3))
+        self.assertTrue(pipeline.day_completed)
+        self.assertEqual(self._watermark(), datetime(2025, 1, 10, 0, 0))
+
+        self._execute(pipeline, datetime(2025, 1, 10, 0, 20, 3))
+        self.assertFalse(pipeline.day_completed)
+        self.assertEqual(self._latest_run().window_start, datetime(2025, 1, 10, 0, 0))
+        self.assertEqual(self._watermark(), datetime(2025, 1, 10, 0, 19, 30))
+
+    def test_late_run_after_downtime_stops_at_midnight_and_completes_the_day(self, mock_factory, mock_scores):
+        self._mock_strategies(mock_factory)
+        self._set_watermark(datetime(2025, 1, 9, 23, 40))
+        pipeline = self._create_pipeline()
+        pipeline.elastic_repo.search.return_value = []
+
+        self._execute(pipeline, datetime(2025, 1, 10, 10, 7))
+
+        self.assertTrue(pipeline.day_completed)
+        self.assertEqual(self._watermark(), datetime(2025, 1, 10, 0, 0))
+        searched_windows = [c.args for c in pipeline.elastic_repo.search.call_args_list]
+        self.assertTrue(all(end <= datetime(2025, 1, 10, 0, 0) for _, end in searched_windows))
