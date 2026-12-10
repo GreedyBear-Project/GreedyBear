@@ -2,6 +2,8 @@ import socket
 from datetime import date
 from unittest.mock import Mock, patch
 
+from greedybear.cache import Cache
+from greedybear.consts import API_CACHE_ALIAS, IOC_DATA_VERSION_KEY
 from greedybear.cronjobs.enrichment import reverse_dns as reverse_dns_module
 from greedybear.cronjobs.enrichment.reverse_dns import ReverseDNSCron
 from greedybear.enums import IpReputation
@@ -172,7 +174,20 @@ class TestReverseDNSCron(CustomTestCase):
         mock_resolve.assert_not_called()
         self.mock_ioc_repo.bulk_update_ioc_reputation.assert_called_with([self.candidate_ioc.name], IpReputation.MASS_SCANNER)
 
+    def test_stored_scanner_ptr_invalidates_cache_without_candidates(self):
+        """Relabelling from stored PTR records clears the API cache even when no IP is left to resolve."""
+        Tag.objects.create(ioc=self.candidate_ioc, key="ptr_record", value="probe.censys.io", source="rdns")
+        cache = Cache(API_CACHE_ALIAS)
+        version_before = cache.get_data_version(IOC_DATA_VERSION_KEY)
+
+        with patch.object(self.cron, "_resolve_batch") as mock_resolve:
+            self.cron.run()
+
+        mock_resolve.assert_not_called()
+        self.assertEqual(cache.get_data_version(IOC_DATA_VERSION_KEY), version_before + 1)
+
     def test_no_reputation_update_on_stored_non_scanner_ptr(self):
+        """Stored non-scanner PTR records should not cause reputation updates."""
         Tag.objects.create(ioc=self.candidate_ioc, key="ptr_record", value="mail.google.com", source="rdns")
 
         self.cron.run()
@@ -180,6 +195,7 @@ class TestReverseDNSCron(CustomTestCase):
         self.mock_ioc_repo.bulk_update_ioc_reputation.assert_not_called()
 
     def test_stored_scanner_ptr_keeps_existing_reputation(self):
+        """A stored scanner PTR should not overwrite an existing reputation."""
         Tag.objects.create(ioc=self.candidate_ioc, key="ptr_record", value="probe.censys.io", source="rdns")
         IOC.objects.filter(name=self.candidate_ioc.name).update(ip_reputation="scan source")
 
@@ -187,8 +203,18 @@ class TestReverseDNSCron(CustomTestCase):
 
         self.mock_ioc_repo.bulk_update_ioc_reputation.assert_not_called()
 
-    def test_stored_scanner_hostname_from_other_source_is_ignored(self):
-        Tag.objects.create(ioc=self.candidate_ioc, key="hostname", value="probe.censys.io", source="abuseipdb")
+    def test_stored_scanner_ptr_from_other_source_is_ignored(self):
+        """Only PTR records stored by the rdns source should be matched."""
+        Tag.objects.create(ioc=self.candidate_ioc, key="ptr_record", value="probe.censys.io", source="abuseipdb")
+
+        with patch.object(self.cron, "_resolve_batch", side_effect=self._mock_resolve("")):
+            self.cron.run()
+
+        self.mock_ioc_repo.bulk_update_ioc_reputation.assert_not_called()
+
+    def test_stored_scanner_value_with_other_key_is_ignored(self):
+        """Only ptr_record tags of the rdns source should be matched."""
+        Tag.objects.create(ioc=self.candidate_ioc, key="hostname", value="probe.censys.io", source="rdns")
 
         with patch.object(self.cron, "_resolve_batch", side_effect=self._mock_resolve("")):
             self.cron.run()
