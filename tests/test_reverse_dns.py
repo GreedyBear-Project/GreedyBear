@@ -154,6 +154,47 @@ class TestReverseDNSCron(CustomTestCase):
 
         self.mock_ioc_repo.bulk_update_ioc_reputation.assert_not_called()
 
+    def test_updates_reputation_on_censys_and_shadowserver_ptrs(self):
+        """PTR names that Censys and Shadowserver scanners resolve to."""
+        for ptr in ("1.148.132.66.censys-scanner.com", "scan-55k.shadowserver.io"):
+            self.mock_ioc_repo.reset_mock()
+            with self.subTest(ptr=ptr), patch.object(self.cron, "_resolve_batch", side_effect=self._mock_resolve(ptr)):
+                self.cron.run()
+                self.mock_ioc_repo.bulk_update_ioc_reputation.assert_called_with([self.candidate_ioc.name], IpReputation.MASS_SCANNER)
+
+    def test_updates_reputation_on_stored_scanner_ptr(self):
+        """PTR records stored by earlier runs are matched again without a new lookup."""
+        Tag.objects.create(ioc=self.candidate_ioc, key="ptr_record", value="probe.censys.io", source="rdns")
+
+        with patch.object(self.cron, "_resolve_batch") as mock_resolve:
+            self.cron.run()
+
+        mock_resolve.assert_not_called()
+        self.mock_ioc_repo.bulk_update_ioc_reputation.assert_called_with([self.candidate_ioc.name], IpReputation.MASS_SCANNER)
+
+    def test_no_reputation_update_on_stored_non_scanner_ptr(self):
+        Tag.objects.create(ioc=self.candidate_ioc, key="ptr_record", value="mail.google.com", source="rdns")
+
+        self.cron.run()
+
+        self.mock_ioc_repo.bulk_update_ioc_reputation.assert_not_called()
+
+    def test_stored_scanner_ptr_keeps_existing_reputation(self):
+        Tag.objects.create(ioc=self.candidate_ioc, key="ptr_record", value="probe.censys.io", source="rdns")
+        IOC.objects.filter(name=self.candidate_ioc.name).update(ip_reputation="scan source")
+
+        self.cron.run()
+
+        self.mock_ioc_repo.bulk_update_ioc_reputation.assert_not_called()
+
+    def test_stored_scanner_hostname_from_other_source_is_ignored(self):
+        Tag.objects.create(ioc=self.candidate_ioc, key="hostname", value="probe.censys.io", source="abuseipdb")
+
+        with patch.object(self.cron, "_resolve_batch", side_effect=self._mock_resolve("")):
+            self.cron.run()
+
+        self.mock_ioc_repo.bulk_update_ioc_reputation.assert_not_called()
+
     def test_candidates_ordered_by_persistence(self):
         """Most persistent IPs should be checked first."""
         more_persistent = IOC.objects.create(
