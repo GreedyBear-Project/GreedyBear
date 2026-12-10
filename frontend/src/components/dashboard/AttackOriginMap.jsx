@@ -11,6 +11,7 @@ import useWidgetData, {
   normalizeAttackerCountries,
 } from "../../hooks/useWidgetData";
 import { IOC_ATTACKER_COUNTRIES_URI } from "../../constants/api";
+import { placeTooltip } from "./utils/tooltipPosition";
 
 const WORLD_ATLAS_GEO_URL = `${import.meta.env.BASE_URL}countries-110m.json`;
 
@@ -33,9 +34,6 @@ const COLOR_EMPTY = "#2a2a3a";
 const COLOR_LOW = "#ffffb2";
 const COLOR_MID = "#fd8d3c";
 const COLOR_HIGH = "#bd0026";
-
-// gap between the cursor and the tooltip
-const TOOLTIP_OFFSET = 14;
 
 const MapPaths = React.memo(
   ({ geoData, getColor, handleMouseEnter, handleMouseLeave }) => {
@@ -100,19 +98,8 @@ export default function AttackOriginMap() {
   // Place the tooltip next to the cursor, flipping it to the other side
   // when it would overflow the right or bottom edge of the viewport.
   React.useLayoutEffect(() => {
-    const el = tooltipRef.current;
-    if (!el) return;
-    const { width, height } = el.getBoundingClientRect();
-    let left = tooltip.x + TOOLTIP_OFFSET;
-    if (left + width > window.innerWidth) {
-      left = tooltip.x - TOOLTIP_OFFSET - width;
-    }
-    let top = tooltip.y + TOOLTIP_OFFSET;
-    if (top + height > window.innerHeight) {
-      top = tooltip.y - TOOLTIP_OFFSET - height;
-    }
-    el.style.left = `${Math.max(0, left)}px`;
-    el.style.top = `${Math.max(0, top)}px`;
+    if (!tooltipRef.current) return;
+    placeTooltip(tooltipRef.current, { x: tooltip.x, y: tooltip.y });
   }, [tooltip]);
 
   React.useEffect(() => {
