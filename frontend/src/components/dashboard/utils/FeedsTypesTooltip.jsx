@@ -1,9 +1,9 @@
 import React from "react";
 import PropTypes from "prop-types";
+import { placeTooltip } from "./tooltipPosition";
 
 // number of feed types listed by name, the rest are summed up
 export const TOOLTIP_MAX_TYPES = 6;
-const CURSOR_OFFSET = 10;
 
 /**
  * Splits the entries of one bar into the rows to list and a summary of the rest.
@@ -22,22 +22,6 @@ export function summarizeEntries(entries, maxRows = TOOLTIP_MAX_TYPES) {
     othersCount: others.length,
     othersSum: sum(others),
     total: sum(nonZero),
-  };
-}
-
-/**
- * Places a box next to the cursor, flipping it to the other side when it would
- * leave the window. All values are in viewport pixels.
- */
-export function getTooltipPosition(cursor, box, viewport) {
-  const place = (point, size, limit) => {
-    const after = point + CURSOR_OFFSET;
-    if (after + size <= limit) return after;
-    return Math.max(0, point - CURSOR_OFFSET - size);
-  };
-  return {
-    left: place(cursor.x, box.width, viewport.width),
-    top: place(cursor.y, box.height, viewport.height),
   };
 }
 
@@ -61,16 +45,10 @@ export function FeedsTypesTooltip({
     const chart = chartRef.current;
     if (!box || !chart || !coordinate) return;
     const chartRect = chart.getBoundingClientRect();
-    const { left, top } = getTooltipPosition(
-      { x: chartRect.left + coordinate.x, y: chartRect.top + coordinate.y },
-      box.getBoundingClientRect(),
-      {
-        width: document.documentElement.clientWidth,
-        height: document.documentElement.clientHeight,
-      },
-    );
-    box.style.left = `${left + window.scrollX}px`;
-    box.style.top = `${top + window.scrollY}px`;
+    placeTooltip(box, {
+      x: chartRect.left + coordinate.x,
+      y: chartRect.top + coordinate.y,
+    });
   });
 
   if (!active || !payload?.length) return null;

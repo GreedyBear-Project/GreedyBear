@@ -139,7 +139,7 @@ section.fixed-bottom {
 
 // rendered in the document body, outside the dashboard card
 .feeds-types-tooltip {
-  position: absolute;
+  position: fixed;
   top: 0;
   left: 0;
   z-index: 99999;

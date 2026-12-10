@@ -5,7 +5,6 @@ import { render, screen } from "@testing-library/react";
 import {
   FeedsTypesTooltip,
   TOOLTIP_MAX_TYPES,
-  getTooltipPosition,
   summarizeEntries,
 } from "../../../src/components/dashboard/utils/FeedsTypesTooltip";
 
@@ -53,31 +52,6 @@ describe("summarizeEntries", () => {
     const result = summarizeEntries(entries({ cowrie: 3, tanner: 0 }));
     expect(result.rows.map((row) => row.name)).toEqual(["cowrie"]);
     expect(result.othersCount).toBe(0);
-  });
-});
-
-describe("getTooltipPosition", () => {
-  const box = { width: 100, height: 200 };
-  const viewport = { width: 800, height: 600 };
-
-  test("places the box after the cursor", () => {
-    expect(getTooltipPosition({ x: 50, y: 60 }, box, viewport)).toEqual({
-      left: 60,
-      top: 70,
-    });
-  });
-
-  test("flips the box at the window edges", () => {
-    expect(getTooltipPosition({ x: 780, y: 590 }, box, viewport)).toEqual({
-      left: 670,
-      top: 380,
-    });
-  });
-
-  test("never returns a negative position", () => {
-    expect(
-      getTooltipPosition({ x: 50, y: 60 }, box, { width: 80, height: 90 }),
-    ).toEqual({ left: 0, top: 0 });
   });
 });
 
@@ -137,7 +111,7 @@ describe("FeedsTypesTooltip", () => {
     expect(screen.getByText("+1 other : 1")).toBeInTheDocument();
   });
 
-  test("is placed next to the cursor on a scrolled page", () => {
+  test("is placed next to the cursor, whatever the page scroll", () => {
     const root = document.documentElement;
     vi.spyOn(root, "clientWidth", "get").mockReturnValue(800);
     vi.spyOn(root, "clientHeight", "get").mockReturnValue(600);
@@ -154,9 +128,9 @@ describe("FeedsTypesTooltip", () => {
         coordinate={{ x: 30, y: 40 }}
       />,
     );
-    // chart + coordinate + cursor offset (10) + scroll
-    expect(container.firstChild.style.left).toBe("145px");
-    expect(container.firstChild.style.top).toBe("1250px");
+    // chart + coordinate + cursor offset (14), the tooltip is fixed
+    expect(container.firstChild.style.left).toBe("144px");
+    expect(container.firstChild.style.top).toBe("254px");
   });
 
   test("renders nothing when inactive", () => {
