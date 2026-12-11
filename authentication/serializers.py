@@ -9,7 +9,7 @@ from certego_saas.models import User
 from certego_saas.settings import certego_apps_settings
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.db import DatabaseError, transaction
+from django.db import transaction
 from django.db.models import Q
 from durin.models import AuthToken
 from rest_email_auth import models as rest_email_auth_models
@@ -85,16 +85,13 @@ class RegistrationSerializer(rest_email_auth.serializers.RegistrationSerializer)
     def create(self, validated_data):
         validated_data.pop("profile", None)
         validated_data["is_active"] = False
-        user = None
-        try:
+        with transaction.atomic():
             user = super().create(validated_data)
 
             # save profile object only if user object was actually saved
             if getattr(user, "pk", None):
                 self._profile_serializer.save(user=user)
                 user.refresh_from_db()
-        except DatabaseError:
-            transaction.rollback()
         return user
 
 

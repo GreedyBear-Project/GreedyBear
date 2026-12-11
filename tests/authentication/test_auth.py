@@ -3,6 +3,7 @@ from unittest.mock import patch
 from django.contrib.auth import get_user_model
 from django.core import mail
 from django.core.cache import cache
+from django.db import DatabaseError
 from django.test import tag
 from durin.models import AuthToken, Client
 from rest_email_auth.models import EmailConfirmation, PasswordResetToken
@@ -182,6 +183,18 @@ class TestUserAuth(CustomOAuthTestCase):
         user = User.objects.get(username=self.testregisteruser["username"])
         self.assertEqual(User.objects.count(), 2)
         self.assertFalse(user.is_active, msg="newly registered user must have is_active=False")
+
+    def test_register_profile_failure_rolls_back_user(self):
+        with (
+            patch(
+                "authentication.serializers.UserProfileSerializer.save",
+                side_effect=DatabaseError("boom"),
+            ),
+            self.assertRaises(DatabaseError),
+        ):
+            self.client.post(register_uri, self.testregisteruser, format="json")
+
+        self.assertFalse(User.objects.filter(username=self.testregisteruser["username"]).exists())
 
     def test_verify_email_200(self):
         # register new user
