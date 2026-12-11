@@ -29,13 +29,14 @@ class TestExtractionPipelineInit(ExtractionTestCase):
         self.assertIsNotNone(pipeline.log)
 
 
+@patch("greedybear.cronjobs.extraction.pipeline.EXTRACTION_DELAY_SECONDS", 0)
 @patch("greedybear.cronjobs.extraction.pipeline.EXTRACTION_INTERVAL", 10)
 @patch("greedybear.cronjobs.extraction.pipeline.INITIAL_EXTRACTION_TIMESPAN", 60 * 24 * 3)
 @patch("greedybear.cronjobs.extraction.pipeline.SensorRepository")
 @patch("greedybear.cronjobs.extraction.pipeline.IocRepository")
 @patch("greedybear.cronjobs.extraction.pipeline.ElasticRepository")
 class TestExtractionWindow(ExtractionTestCase):
-    """Tests for the _extraction_window method."""
+    """Tests for the _extraction_window method, without the delay for late hits (see TestExtractionWindowDelay)."""
 
     NOW = datetime(2025, 1, 10, 14, 23)
 
@@ -131,3 +132,85 @@ class TestExtractionWindow(ExtractionTestCase):
         start, end = pipeline._extraction_window(self.NOW)
 
         self.assertGreaterEqual(start, end)
+
+
+@patch("greedybear.cronjobs.extraction.pipeline.EXTRACTION_DELAY_SECONDS", 30)
+@patch("greedybear.cronjobs.extraction.pipeline.EXTRACTION_INTERVAL", 10)
+@patch("greedybear.cronjobs.extraction.pipeline.INITIAL_EXTRACTION_TIMESPAN", 60 * 24 * 3)
+@patch("greedybear.cronjobs.extraction.pipeline.SensorRepository")
+@patch("greedybear.cronjobs.extraction.pipeline.IocRepository")
+@patch("greedybear.cronjobs.extraction.pipeline.ElasticRepository")
+class TestExtractionWindowDelay(ExtractionTestCase):
+    """The window ends EXTRACTION_DELAY_SECONDS before the boundary, so hits indexed late are not skipped."""
+
+    def _create_pipeline(self, ioc_db_empty=False):
+        from greedybear.cronjobs.extraction.pipeline import ExtractionPipeline
+
+        pipeline = ExtractionPipeline()
+        pipeline.ioc_repo.is_empty.return_value = ioc_db_empty
+        return pipeline
+
+    def _set_watermark(self, watermark):
+        ExtractionRun.objects.create(job_name=ExtractionJobName.EXTRACTION, window_start=watermark, window_end=watermark)
+
+    def test_window_ends_before_the_boundary(self, *mocks):
+        self._set_watermark(datetime(2025, 1, 10, 14, 9, 30))
+        pipeline = self._create_pipeline()
+
+        start, end = pipeline._extraction_window(datetime(2025, 1, 10, 14, 20, 3))
+
+        self.assertEqual(start, datetime(2025, 1, 10, 14, 9, 30))
+        self.assertEqual(end, datetime(2025, 1, 10, 14, 19, 30))
+
+    def test_first_run_backfills_initial_timespan(self, *mocks):
+        pipeline = self._create_pipeline(ioc_db_empty=True)
+
+        start, end = pipeline._extraction_window(datetime(2025, 1, 10, 0, 3))
+
+        self.assertEqual(start, datetime(2025, 1, 7, 0, 0))
+        self.assertEqual(end, datetime(2025, 1, 9, 23, 59, 30))
+
+    def test_existing_instance_without_watermark_starts_at_the_boundary(self, *mocks):
+        """Before runs were recorded, windows ended at the boundary, so the first window must not start before it."""
+        pipeline = self._create_pipeline(ioc_db_empty=False)
+
+        start, end = pipeline._extraction_window(datetime(2025, 1, 10, 14, 23))
+
+        self.assertEqual(start, datetime(2025, 1, 10, 14, 10))
+        self.assertEqual(end, datetime(2025, 1, 10, 14, 19, 30))
+
+    def test_watermark_at_the_boundary_gives_empty_window(self, *mocks):
+        """A watermark set at the boundary, e.g. before the upgrade, is not older than the delayed window end."""
+        self._set_watermark(datetime(2025, 1, 10, 14, 20))
+        pipeline = self._create_pipeline()
+
+        start, end = pipeline._extraction_window(datetime(2025, 1, 10, 14, 20, 3))
+
+        self.assertGreaterEqual(start, end)
+
+    def test_run_at_midnight_stops_before_midnight(self, *mocks):
+        self._set_watermark(datetime(2025, 1, 9, 23, 49, 30))
+        pipeline = self._create_pipeline()
+
+        start, end = pipeline._extraction_window(datetime(2025, 1, 10, 0, 0, 3))
+
+        self.assertEqual(start, datetime(2025, 1, 9, 23, 49, 30))
+        self.assertEqual(end, datetime(2025, 1, 9, 23, 59, 30))
+
+    def test_next_run_after_midnight_ends_at_midnight(self, *mocks):
+        self._set_watermark(datetime(2025, 1, 9, 23, 59, 30))
+        pipeline = self._create_pipeline()
+
+        start, end = pipeline._extraction_window(datetime(2025, 1, 10, 0, 10, 3))
+
+        self.assertEqual(start, datetime(2025, 1, 9, 23, 59, 30))
+        self.assertEqual(end, datetime(2025, 1, 10, 0, 0))
+
+    def test_window_after_midnight_continues_from_midnight(self, *mocks):
+        self._set_watermark(datetime(2025, 1, 10, 0, 0))
+        pipeline = self._create_pipeline()
+
+        start, end = pipeline._extraction_window(datetime(2025, 1, 10, 0, 20, 3))
+
+        self.assertEqual(start, datetime(2025, 1, 10, 0, 0))
+        self.assertEqual(end, datetime(2025, 1, 10, 0, 19, 30))
