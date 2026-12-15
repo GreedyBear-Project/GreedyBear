@@ -11,7 +11,7 @@ from django.utils import timezone
 from api.serializers.events import EventSerializer
 from greedybear.cache import Cache
 from greedybear.consts import API_CACHE_ALIAS, IOC_DATA_VERSION_KEY
-from greedybear.cronjobs.extraction.hit import InvalidHitError
+from greedybear.cronjobs.extraction.hit import Hit, InvalidHitError
 from greedybear.cronjobs.extraction.strategies.cowrie import CowrieExtractionStrategy
 from greedybear.cronjobs.repositories import CowrieSessionRepository, IocRepository, PayloadRepository
 from greedybear.models import IOC, CommandSequence, CowrieFileTransfer, CowrieSession, Credential, EventStatus, Honeypot, HoneypotPayload, RawEvent, Sensor
@@ -288,8 +288,11 @@ class TestProcessCommands(CustomTestCase):
         # enabling isolated test
         CommandSequence.objects.all().delete()
 
-    def _hit(self, cmd):
-        return {"_command": cmd}
+    def _hit(self, cmd, timestamp=None):
+        data = {"_command": cmd}
+        if timestamp is not None:
+            data["@timestamp"] = timestamp.isoformat()
+        return Hit(data)
 
     def test_command_sequence_created(self):
         _process_commands([self._hit("whoami"), self._hit("id")])
@@ -313,6 +316,44 @@ class TestProcessCommands(CustomTestCase):
         _process_commands([self._hit("ls")])
         _process_commands([self._hit("ls")])
         self.assertEqual(CommandSequence.objects.count(), 1)
+
+    def test_new_sequence_uses_earliest_and_latest_event_timestamps(self):
+        earlier = datetime(2026, 1, 1, 10, 0)
+        later = datetime(2026, 1, 1, 11, 0)
+
+        _process_commands([
+            self._hit("ls", later),
+            self._hit("pwd", earlier),
+        ])
+
+        sequence = CommandSequence.objects.get()
+        self.assertEqual(sequence.first_seen, earlier)
+        self.assertEqual(sequence.last_seen, later)
+
+    def test_repeat_sequence_advances_last_seen_from_event_timestamp(self):
+        first_seen = datetime(2026, 1, 1, 10, 0)
+        later_seen = datetime(2026, 1, 1, 11, 0)
+
+        _process_commands([self._hit("ls", first_seen)])
+        _process_commands([self._hit("ls", later_seen)])
+
+        sequence = CommandSequence.objects.get()
+        self.assertEqual(sequence.first_seen, first_seen)
+        self.assertEqual(sequence.last_seen, later_seen)
+
+
+    def test_older_repeat_does_not_regress_last_seen(self):
+        first_seen = datetime(2026, 1, 1, 10, 0)
+        later_seen = datetime(2026, 1, 1, 11, 0)
+        older_seen = datetime(2026, 1, 1, 9, 0)
+
+        _process_commands([self._hit("ls", first_seen)])
+        _process_commands([self._hit("ls", later_seen)])
+        _process_commands([self._hit("ls", older_seen)])
+
+        sequence = CommandSequence.objects.get()
+        self.assertEqual(sequence.first_seen, first_seen)
+        self.assertEqual(sequence.last_seen, later_seen)
 
     def test_different_sequences_create_separate_records(self):
         _process_commands([self._hit("ls")])
