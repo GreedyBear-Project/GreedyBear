@@ -321,10 +321,12 @@ class TestProcessCommands(CustomTestCase):
         earlier = datetime(2026, 1, 1, 10, 0)
         later = datetime(2026, 1, 1, 11, 0)
 
-        _process_commands([
-            self._hit("ls", later),
-            self._hit("pwd", earlier),
-        ])
+        _process_commands(
+            [
+                self._hit("ls", later),
+                self._hit("pwd", earlier),
+            ]
+        )
 
         sequence = CommandSequence.objects.get()
         self.assertEqual(sequence.first_seen, earlier)
@@ -340,7 +342,6 @@ class TestProcessCommands(CustomTestCase):
         sequence = CommandSequence.objects.get()
         self.assertEqual(sequence.first_seen, first_seen)
         self.assertEqual(sequence.last_seen, later_seen)
-
 
     def test_older_repeat_does_not_regress_last_seen(self):
         first_seen = datetime(2026, 1, 1, 10, 0)
