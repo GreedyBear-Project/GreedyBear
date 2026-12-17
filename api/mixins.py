@@ -38,9 +38,10 @@ class CachedResponseMixin(APIView):
     def get_cache_key_material(self) -> str:
         """Return the request-specific portion of the cache key."""
         sorted_params = sorted(self.request.query_params.lists())
+        origin = self.request.build_absolute_uri("/")
         params_string = urllib.parse.urlencode(sorted_params, doseq=True)
         media_type = getattr(self.request, "accepted_media_type", None) or ""
-        return f"{self.__class__.__name__}|{self.request.path}|{params_string}|{media_type}"
+        return f"{self.__class__.__name__}|{origin}|{self.request.path}|{params_string}|{media_type}"
 
     def get_cached_response(self) -> HttpResponse | None:
         """Return a hit, or None when caching is disabled or on a miss."""
