@@ -30,8 +30,9 @@ class CachedResponseMixin:
             return None
         version = self.cache.get_data_version(self.cache_version_key)
         sorted_params = sorted(self.request.query_params.lists())
+        origin = self.request.build_absolute_uri("/")
         params_string = urllib.parse.urlencode(sorted_params, doseq=True)
-        key_material = f"{self.__class__.__name__}|{self.request.path}|{params_string}"
+        key_material = f"{self.__class__.__name__}|{origin}|{self.request.path}|{params_string}"
         return build_versioned_key(self.cache_namespace, version, key_material)
 
     def get_cached_response(self) -> HttpResponse | None:
