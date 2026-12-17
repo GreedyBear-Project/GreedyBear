@@ -6,7 +6,7 @@ from django.urls import include, path, re_path
 from django.views.decorators.csrf import ensure_csrf_cookie
 
 
-@ensure_csrf_cookie  # ty: ignore[invalid-argument-type]
+@ensure_csrf_cookie
 def render_reactapp(request):
     return render(request, "index.html")
 

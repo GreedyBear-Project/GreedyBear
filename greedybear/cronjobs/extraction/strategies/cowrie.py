@@ -266,23 +266,25 @@ class CowrieExtractionStrategy(BaseExtractionStrategy):
                 session_record.command_execution = True
                 command_time = hit.require_time("timestamp")
 
-                if session_record.commands is None:
-                    session_record.commands = CommandSequence()
-                    session_record.commands.first_seen = command_time
-                if session_record.commands.pk is not None:
+                commands = session_record.commands
+                if commands is None:
+                    commands = CommandSequence()
+                    commands.first_seen = command_time
+                    session_record.commands = commands
+                elif commands.pk is not None:
                     # Session continues from a previous extraction run.
                     # Its stored sequence may be shared with other sessions,
                     # so extend a copy instead of modifying the row.
-                    stored = session_record.commands
-                    session_record.commands = CommandSequence(
-                        commands=list(stored.commands),
-                        first_seen=stored.first_seen,
-                        last_seen=stored.last_seen,
+                    commands = CommandSequence(
+                        commands=list(commands.commands),
+                        first_seen=commands.first_seen,
+                        last_seen=commands.last_seen,
                     )
+                    session_record.commands = commands
 
                 command = normalize_command(hit.get_str("message"))
-                session_record.commands.last_seen = command_time
-                session_record.commands.commands.append(command)
+                commands.last_seen = command_time
+                commands.commands.append(command)
 
             case "cowrie.session.closed":
                 session_record.duration = hit.get_float("duration")
@@ -318,15 +320,19 @@ class CowrieExtractionStrategy(BaseExtractionStrategy):
         Returns:
             True if merged with existing sequence, False if new sequence
         """
-        commands_hash = hash_command_sequence(session.commands.commands)
+        session_commands = session.commands
+        if session_commands is None:
+            return False
+
+        commands_hash = hash_command_sequence(session_commands.commands)
 
         cmd_seq = self.session_repo.get_command_sequence_by_hash(commands_hash=commands_hash)
         if cmd_seq is None:
-            session.commands.commands_hash = commands_hash
+            session_commands.commands_hash = commands_hash
             return False
 
-        cmd_seq.last_seen = max(cmd_seq.last_seen, session.commands.last_seen)
-        cmd_seq.first_seen = min(cmd_seq.first_seen, session.commands.first_seen)
+        cmd_seq.last_seen = max(cmd_seq.last_seen, session_commands.last_seen)
+        cmd_seq.first_seen = min(cmd_seq.first_seen, session_commands.first_seen)
 
         session.commands = cmd_seq
         return True
