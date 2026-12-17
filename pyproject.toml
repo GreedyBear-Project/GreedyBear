@@ -164,6 +164,10 @@ known-first-party = [
     "greedybear",
 ]
 
+# Exclude auto-generated migration files from type checking 
+[tool.ty.src]
+exclude = ["**/migrations/*"]
+
 # Ignore some ty rules in tests/ directory because
 # - DRF's `response.data` is invisible (unresolved-attribute, not-subscriptable),
 # - `assertIsNotNone()` does not narrow types, so Optional values stay Optional after it
