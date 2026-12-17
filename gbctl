@@ -781,6 +781,9 @@ cmd_update() {
         log_warning "Not a git repository. Skipping code update."
     fi
 
+    # Check for version downgrade before pulling images or stopping running containers
+    check_downgrade
+
     # Pull latest images
     log_info "Pulling latest Docker images..."
     execute_compose pull
