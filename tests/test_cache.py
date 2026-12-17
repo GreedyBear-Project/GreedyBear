@@ -175,6 +175,7 @@ class FeedsCacheInvalidationEndpointTest(CustomTestCase):
         self.assertIn(new_ip, self._get_ioc_names(fresh))
         self.assertEqual(self._get_ioc_names(fresh), baseline | {new_ip})
 
+
 @override_settings(CACHES=TEST_CACHES, ALLOWED_HOSTS=["*"])
 class CacheKeyOriginTest(CustomTestCase):
     """The request origin (scheme and host) has to reach the key material."""
