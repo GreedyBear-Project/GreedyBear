@@ -29,6 +29,7 @@ import { FEED_COLOR_MAP, ENRICHMENT_COLOR_MAP } from "../../../constants";
 import useWidgetData, {
   normalizeAttackerCountries,
 } from "../../../hooks/useWidgetData";
+import { FeedsTypesTooltip } from "./FeedsTypesTooltip";
 
 const COUNTRY_BAR_COLOR = "#e05252";
 const CHART_HEIGHT = 250;
@@ -52,6 +53,7 @@ function ChartSkeleton({
   error,
   children,
   reverseStackOrder = false,
+  tooltipProps = undefined,
 }) {
   if (loading) {
     return (
@@ -80,7 +82,7 @@ function ChartSkeleton({
         reverseStackOrder={reverseStackOrder}
       >
         <Legend verticalAlign="top" height={40} />
-        <Tooltip contentStyle={TOOLTIP_STYLE} />
+        <Tooltip contentStyle={TOOLTIP_STYLE} {...tooltipProps} />
         <CartesianGrid stroke="#25404b" strokeDasharray="1 1" />
         <XAxis dataKey="date" />
         <YAxis allowDecimals={false} />
@@ -188,6 +190,7 @@ export const FeedsTypesChart = React.memo(() => {
     error,
   } = useWidgetData(FEEDS_STATISTICS_TYPES_URI);
   const data = useChartData(rawData, dateFormat);
+  const chartRef = React.useRef(null);
 
   const bars = React.useMemo(() => {
     if (!data || data.length === 0) return null;
@@ -207,15 +210,22 @@ export const FeedsTypesChart = React.memo(() => {
 
   // Bars and tooltip rows are sorted by name; reverse the stack so the bar
   // reads in tooltip order (top to bottom).
+  // The tooltip is portalled to the body so the card cannot clip it.
   return (
-    <ChartSkeleton
-      data={data}
-      loading={loading}
-      error={error}
-      reverseStackOrder
-    >
-      {bars}
-    </ChartSkeleton>
+    <div ref={chartRef}>
+      <ChartSkeleton
+        data={data}
+        loading={loading}
+        error={error}
+        reverseStackOrder
+        tooltipProps={{
+          portal: document.body,
+          content: <FeedsTypesTooltip chartRef={chartRef} />,
+        }}
+      >
+        {bars}
+      </ChartSkeleton>
+    </div>
   );
 });
 FeedsTypesChart.displayName = "FeedsTypesChart";
