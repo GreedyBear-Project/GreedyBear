@@ -72,6 +72,10 @@ class TestListPayloads(HoneypotPayloadViewSetTestCase):
         self.assertEqual(item["size"], 0)
         self.assertIn("Dionaea", item["source_honeypots"])
         self.assertEqual(item["sensors"], [])
+        self.assertIs(item["has_file"], False)
+
+        with_file = next(r for r in response.json()["results"] if r["sha256"] == self.payload_with_file.sha256)
+        self.assertIs(with_file["has_file"], True)
 
     def test_list_contains_sensors_that_observed_the_payload(self):
         sensor = Sensor.objects.create(address="198.51.100.1", label="tpot-a")
@@ -117,6 +121,13 @@ class TestRetrievePayload(HoneypotPayloadViewSetTestCase):
         response = self.client.get(f"{PAYLOADS_URL}/{SAMPLE_SHA256}")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["sha256"], SAMPLE_SHA256)
+        self.assertIs(response.json()["has_file"], False)
+
+    def test_retrieve_with_file_reports_has_file_true(self):
+        self.client.force_authenticate(user=self.regular_user)
+        response = self.client.get(f"{PAYLOADS_URL}/{self.payload_with_file.sha256}")
+        self.assertEqual(response.status_code, 200)
+        self.assertIs(response.json()["has_file"], True)
 
     def test_retrieve_nonexistent_returns_404(self):
         self.client.force_authenticate(user=self.regular_user)
