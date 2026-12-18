@@ -9,6 +9,7 @@ import {
   EnrichmentSourcesChart,
   EnrichmentRequestsChart,
   FeedsTypesChart,
+  getFeedTypeColor,
 } from "../../../src/components/dashboard/utils/charts";
 
 import {
@@ -25,7 +26,6 @@ vi.mock("axios");
 
 vi.mock("../../../src/components/common/gb-ui/index", () => ({
   useTimePickerStore: () => ({ range: "7d", dateFormat: "yyyy-MM-dd" }),
-  getRandomColorsArray: (n) => Array(n).fill("#aabbcc"),
 }));
 
 vi.mock("recharts", async (importOriginal) => {
@@ -49,7 +49,9 @@ vi.mock("recharts", async (importOriginal) => {
       </div>
     ),
     BarChart: ({ children }) => <div data-testid="bar-chart">{children}</div>,
-    Bar: ({ dataKey, name }) => <div data-testid={`bar-${name ?? dataKey}`} />,
+    Bar: ({ dataKey, name, fill }) => (
+      <div data-testid={`bar-${name ?? dataKey}`} data-fill={fill} />
+    ),
     Area: ({ dataKey }) => <div data-testid={`area-${dataKey}`} />,
     XAxis: () => null,
     YAxis: () => null,
@@ -300,6 +302,58 @@ describe("Charts Components", () => {
     render(<FeedsTypesChart />);
     await waitFor(() =>
       expect(screen.getByTestId("bar-date")).toBeInTheDocument(),
+    );
+  });
+
+  test("getFeedTypeColor returns the same color for the same name", () => {
+    expect(getFeedTypeColor("cowrie")).toBe(getFeedTypeColor("cowrie"));
+  });
+
+  test("getFeedTypeColor returns valid hsla colors with hue in 0..359 for >30 names", () => {
+    for (let i = 0; i < 40; i++) {
+      const color = getFeedTypeColor(`honeypot-${i}`);
+      const match = color.match(/^hsla\((\d+),70%,70%,0\.8\)$/);
+      expect(match).not.toBeNull();
+      const hue = Number(match[1]);
+      expect(hue).toBeGreaterThanOrEqual(0);
+      expect(hue).toBeLessThan(360);
+    }
+  });
+
+  test("FeedsTypesChart keeps bar colors stable when a new feed type sorts earlier", async () => {
+    axios.get.mockResolvedValue({ data: ONE_DAY_TYPES });
+    const first = render(<FeedsTypesChart />);
+    await waitFor(() =>
+      expect(screen.getByTestId("bar-cowrie")).toBeInTheDocument(),
+    );
+    const cowrieColor = screen
+      .getByTestId("bar-cowrie")
+      .getAttribute("data-fill");
+    const honeytrapColor = screen
+      .getByTestId("bar-honeytrap")
+      .getAttribute("data-fill");
+    first.unmount();
+
+    clearWidgetDataCache();
+    axios.get.mockResolvedValue({
+      data: [
+        {
+          date: "2024-01-01",
+          counts: { adbhoney: 10, cowrie: 100, honeytrap: 50 },
+        },
+      ],
+    });
+    render(<FeedsTypesChart />);
+    await waitFor(() =>
+      expect(screen.getByTestId("bar-adbhoney")).toBeInTheDocument(),
+    );
+    expect(screen.getByTestId("bar-cowrie")).toHaveAttribute(
+      "data-fill",
+      cowrieColor,
+    );
+    expect(screen.getByTestId("bar-honeytrap")).toHaveAttribute(
+      "data-fill",
+      honeytrapColor,
     );
   });
 });

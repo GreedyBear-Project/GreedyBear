@@ -13,10 +13,7 @@ import {
   ComposedChart,
 } from "recharts";
 import { format } from "date-fns";
-import {
-  getRandomColorsArray,
-  useTimePickerStore,
-} from "../../common/gb-ui/index";
+import { useTimePickerStore } from "../../common/gb-ui/index";
 import {
   FEEDS_STATISTICS_SOURCES_URI,
   FEEDS_STATISTICS_DOWNLOADS_URI,
@@ -40,8 +37,18 @@ const TOOLTIP_STYLE = {
   borderRadius: 5,
 };
 
-// constants
-const colors = getRandomColorsArray(30, true);
+/**
+ * Returns a consistent HSLA color derived from a feed type name,
+ * so colors stay stable across reloads and list order changes.
+ */
+export function getFeedTypeColor(name) {
+  let hash = 0;
+  for (let i = 0; i < name.length; i++) {
+    hash = (hash * 31 + name.charCodeAt(i)) >>> 0;
+  }
+  const hue = Math.floor((hash * 137.508) % 360);
+  return `hsla(${hue},70%,70%,0.8)`;
+}
 
 /**
  * Shared chart skeleton: handles loading / empty / error states and renders a
@@ -197,13 +204,13 @@ export const FeedsTypesChart = React.memo(() => {
     // Honeypot names live under counts so a name such as "date" cannot
     // overwrite the top-level time-bucket value used by the chart.
     const feedsTypes = Object.keys(data[0].counts ?? {}).sort();
-    return feedsTypes.map((dKey, i) => (
+    return feedsTypes.map((dKey) => (
       <Bar
         stackId="feedtype"
         key={dKey}
         dataKey={(row) => row.counts?.[dKey] ?? 0}
         name={dKey}
-        fill={colors[i]}
+        fill={getFeedTypeColor(dKey)}
       />
     ));
   }, [data]);
