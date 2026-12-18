@@ -400,7 +400,8 @@ class TestUserAuth(CustomOAuthTestCase):
 
     # utils
     def __register_user(self, body: dict):
-        response = self.client.post(register_uri, {**body}, format="json")
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(register_uri, {**body}, format="json")
         content = response.json()
         msg = (response, content)
 
