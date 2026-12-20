@@ -14,7 +14,11 @@ import { MdSearch } from "react-icons/md";
 import { Form, Formik } from "formik";
 import axios from "axios";
 
-import { addToast, BooleanIcon } from "../common/gb-ui/index";
+import {
+  addToast,
+  BooleanIcon,
+  normalizeUtcTimestamp,
+} from "../common/gb-ui/index";
 import { ENRICHMENT_URI } from "../../constants/api";
 import { useAuthStore } from "../../stores";
 import { AUTHENTICATION_STATUSES } from "../../constants";
@@ -48,6 +52,17 @@ const isValidQuery = (value) => {
   if (!q) return false;
   if (!validCharRegex.test(q)) return false;
   return looksLikeIp(q) || looksLikeDomain(q);
+};
+
+export { normalizeUtcTimestamp };
+
+export const formatUtcTimestamp = (value) => {
+  if (!value) return "N/A";
+  const str = String(value).trim();
+  if (!str) return "N/A";
+  const date = new Date(normalizeUtcTimestamp(str));
+  if (Number.isNaN(date.getTime())) return str;
+  return date.toLocaleString("en-US", { timeZone: "UTC" });
 };
 
 export default function EnrichmentLookup() {
@@ -200,21 +215,12 @@ export default function EnrichmentLookup() {
 
                   <dt className="col-sm-5">First Seen:</dt>
                   <dd className="col-sm-7">
-                    {result.ioc.first_seen
-                      ? new Date(result.ioc.first_seen).toLocaleString(
-                          "en-US",
-                          { timeZone: "UTC" },
-                        )
-                      : "N/A"}
+                    {formatUtcTimestamp(result.ioc.first_seen)}
                   </dd>
 
                   <dt className="col-sm-5">Last Seen:</dt>
                   <dd className="col-sm-7">
-                    {result.ioc.last_seen
-                      ? new Date(result.ioc.last_seen).toLocaleString("en-US", {
-                          timeZone: "UTC",
-                        })
-                      : "N/A"}
+                    {formatUtcTimestamp(result.ioc.last_seen)}
                   </dd>
                 </dl>
               </Col>

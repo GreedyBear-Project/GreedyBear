@@ -21,7 +21,7 @@ export { default as ElasticTimePicker } from "./components/time/ElasticTimePicke
 export { default as useAxiosComponentLoader } from "./hooks/useAxiosComponentLoader";
 export { default as useTimePickerStore } from "./stores/useTimePickerStore";
 export { default as useToastr } from "./stores/useToastr";
-export { getRandomColorsArray } from "./utils";
+export { getRandomColorsArray, normalizeUtcTimestamp } from "./utils";
 
 import useToastr from "./stores/useToastr";
 

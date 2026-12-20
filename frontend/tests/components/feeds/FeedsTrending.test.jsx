@@ -194,4 +194,23 @@ describe("FeedsTrending", () => {
     expect(screen.getByText("3.3.3.3")).toBeInTheDocument();
     expect(screen.getAllByText("-")).toHaveLength(2);
   });
+
+  test("renders naive UTC window timestamps without timezone shift", () => {
+    mockUseAxiosComponentLoader({
+      count: 0,
+      current_window: {
+        start: "2026-03-20T09:00:00",
+        end: "2026-03-20T10:00:00",
+      },
+      attackers: [],
+    });
+
+    render(<FeedsTrending />);
+
+    expect(
+      screen.getByText(
+        "Mar 20, 2026, 9:00 AM UTC to Mar 20, 2026, 10:00 AM UTC",
+      ),
+    ).toBeInTheDocument();
+  });
 });

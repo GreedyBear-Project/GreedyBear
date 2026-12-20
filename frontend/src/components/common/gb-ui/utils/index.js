@@ -59,3 +59,13 @@ export function uniq(arr) {
 export function diff(arr1, arr2, accesorFn = (d) => d) {
   return arr1.filter((x) => arr2.indexOf(accesorFn(x)) < 0);
 }
+
+// Backend runs with USE_TZ=False and TIME_ZONE="UTC", so ISO datetimes arrive
+// without a trailing "Z" or offset. Append "Z" when a time component has no
+// timezone so JS parses it as UTC instead of the browser's local timezone.
+export function normalizeUtcTimestamp(value) {
+  const str = String(value).trim();
+  const hasTime = /[T ]\d{2}:\d{2}/.test(str);
+  const hasTimezone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(str);
+  return hasTime && !hasTimezone ? `${str.replace(" ", "T")}Z` : str;
+}

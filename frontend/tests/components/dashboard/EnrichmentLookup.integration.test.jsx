@@ -5,6 +5,10 @@ import { BrowserRouter } from "react-router-dom";
 import axios from "axios";
 import userEvent from "@testing-library/user-event";
 import Dashboard from "../../../src/components/dashboard/Dashboard";
+import {
+  formatUtcTimestamp,
+  normalizeUtcTimestamp,
+} from "../../../src/components/dashboard/EnrichmentLookup";
 import { ENRICHMENT_URI } from "../../../src/constants/api";
 import { AUTHENTICATION_STATUSES } from "../../../src/constants";
 
@@ -399,6 +403,66 @@ describe("Enrichment Lookup Integration Tests", () => {
       expect(screen.getByText(/10\.0\.0\.1/i)).toBeInTheDocument();
       expect(screen.getByText(/\(AWS-Prod\)/i)).toBeInTheDocument();
       expect(screen.getByText(/10\.0\.0\.2/i)).toBeInTheDocument();
+    });
+  });
+
+  test("normalizes and displays naive UTC ISO timestamps without timezone shift", async () => {
+    expect(normalizeUtcTimestamp("2024-01-01T12:00:00.000000")).toBe(
+      "2024-01-01T12:00:00.000000Z",
+    );
+    expect(normalizeUtcTimestamp("2024-01-01 12:00:00")).toBe(
+      "2024-01-01T12:00:00Z",
+    );
+    expect(normalizeUtcTimestamp("2024-01-01")).toBe("2024-01-01");
+    expect(normalizeUtcTimestamp("2024-01-01T12:00:00Z")).toBe(
+      "2024-01-01T12:00:00Z",
+    );
+    expect(normalizeUtcTimestamp("2024-01-01T14:00:00+02:00")).toBe(
+      "2024-01-01T14:00:00+02:00",
+    );
+    expect(formatUtcTimestamp(null)).toBe("N/A");
+    expect(formatUtcTimestamp("2024-01-01T14:00:00+02:00")).toBe(
+      "1/1/2024, 12:00:00 PM",
+    );
+
+    const user = userEvent.setup();
+    mockUseAuthStore.mockImplementation((selector) =>
+      selector({ isAuthenticated: AUTHENTICATION_STATUSES.TRUE }),
+    );
+
+    axios.get.mockResolvedValue({
+      data: {
+        found: true,
+        query: "140.246.171.141",
+        ioc: {
+          name: "140.246.171.141",
+          type: "ip",
+          attack_count: 3,
+          interaction_count: 5,
+          login_attempts: 1,
+          first_seen: "2024-01-01T12:00:00.000000",
+          last_seen: "2024-01-15T18:30:00.000000",
+          scanner: true,
+          payload_request: false,
+        },
+      },
+    });
+
+    render(
+      <BrowserRouter>
+        <Dashboard />
+      </BrowserRouter>,
+    );
+
+    await user.type(
+      screen.getByLabelText("IP Address or Domain:"),
+      "140.246.171.141",
+    );
+    await user.click(screen.getByRole("button", { name: /Search/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText("1/1/2024, 12:00:00 PM")).toBeInTheDocument();
+      expect(screen.getByText("1/15/2024, 6:30:00 PM")).toBeInTheDocument();
     });
   });
 });

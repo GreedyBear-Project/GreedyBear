@@ -11,6 +11,7 @@ import {
 
 import {
   ContentSection,
+  normalizeUtcTimestamp,
   Select,
   useAxiosComponentLoader,
 } from "../common/gb-ui/index";
@@ -52,7 +53,7 @@ const limitChoices = [
 function formatWindowDate(value) {
   if (!value) return "";
 
-  const date = new Date(value);
+  const date = new Date(normalizeUtcTimestamp(value));
   if (Number.isNaN(date.getTime())) return String(value);
 
   return `${new Intl.DateTimeFormat("en-US", {
