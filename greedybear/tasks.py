@@ -8,8 +8,10 @@ from greedybear.settings import CLUSTER_COWRIE_COMMAND_SEQUENCES
 def extract_all():
     from greedybear.cronjobs.extract import ExtractionJob
 
+ fix/ipv6-classification-and-enrichment
     ExtractionJob().execute()
 
+ develop
     # After every extraction, attempt to fetch new payloads from
     # the tpot-payload-server (no-op if URL is not configured).
     extract_honeypot_payloads()
@@ -102,10 +104,22 @@ def enrich_abuseipdb():
     AbuseIPDBCron().execute()
 
 
+def enrich_firehol():
+    from greedybear.cronjobs.enrichment.firehol_blocklist import FireHolBlocklistCron
+
+    FireHolBlocklistCron().execute()
+
+
 def extract_spamhaus_drop():
     from greedybear.cronjobs.spamhaus_drop import SpamhausDropCron
 
     SpamhausDropCron().execute()
+
+
+def enrich_spamhaus_drop():
+    from greedybear.cronjobs.enrichment.spamhaus_drop_blocklist import SpamhausDropBlocklistCron
+
+    SpamhausDropBlocklistCron().execute()
 
 
 def clean_up_trending_buckets():

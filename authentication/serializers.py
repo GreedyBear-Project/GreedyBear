@@ -17,7 +17,7 @@ from rest_framework import serializers as rfs
 from rest_framework.authtoken.serializers import AuthTokenSerializer
 from slack_sdk.errors import SlackApiError
 
-from greedybear.consts import REGEX_PASSWORD
+from greedybear.regex import REGEX_PASSWORD
 
 from .models import UserProfile
 
@@ -106,9 +106,9 @@ class EmailVerificationSerializer(rest_email_auth.serializers.EmailVerificationS
             # custom error messages
             err_str = str(exc.detail)
             if "invalid" in err_str:
-                exc.detail = "The provided verification key is invalid or your email address is already verified."
+                exc.detail = "The provided verification key is invalid or your email address is already verified."  # ty: ignore[invalid-assignment]
             if "expired" in err_str:
-                exc.detail = "The provided verification key has expired or your email address is already verified."
+                exc.detail = "The provided verification key has expired or your email address is already verified."  # ty: ignore[invalid-assignment]
             raise
 
     def save(self):
@@ -116,7 +116,7 @@ class EmailVerificationSerializer(rest_email_auth.serializers.EmailVerificationS
         Confirm the email address matching the confirmation key.
         Then mark user as active.
         """
-        user = self._confirmation.email.user
+        user = self._confirmation.email.user  # ty: ignore[unresolved-attribute]  # set by validate_key()
         with transaction.atomic():
             super().save()
 
@@ -139,7 +139,7 @@ class EmailVerificationSerializer(rest_email_auth.serializers.EmailVerificationS
                     channel=certego_apps_settings.DEFAULT_SLACK_CHANNEL,
                 )
             except SlackApiError:
-                slack.log.exception(f"Slack message failed for user(#{user.pk})")
+                logger.exception(f"Slack message failed for user(#{user.pk})")
 
 
 class GreedyBearPasswordResetSerializer(rest_email_auth.serializers.PasswordResetSerializer):
@@ -173,17 +173,24 @@ class LoginSerializer(AuthTokenSerializer):
                 user = User.objects.get(Q(username=login_value) | Q(email__iexact=login_value))
             except User.DoesNotExist:
                 # we do not want to leak info
-                # so just raise the original exception without context
+                # so just raise the original exception without context.
+                # Hash a password anyway, so this takes as long as the case below.
+                User().set_password(attrs.get("password") or "")
                 raise exc from None
             else:
-                # custom error messages
+                # The status messages are only shown once the right password is given,
+                # otherwise anyone could probe which accounts exist and what state they are in.
+                # The password is checked for every existing account, active or not,
+                # so the time taken does not give the account state away either.
+                password_is_right = user.check_password(attrs.get("password") or "")
                 if not user.is_active:
-                    if user.is_email_verified is False:
-                        exc.detail = "Your account is pending email verification."
-                    elif user.approved is None:
-                        exc.detail = "Your account is pending activation by our team."
-                    elif user.approved is False:
-                        exc.detail = "Your account was declined."
+                    if password_is_right:
+                        if user.is_email_verified is False:
+                            exc.detail = "Your account is pending email verification."  # ty: ignore[invalid-assignment]
+                        elif user.approved is None:
+                            exc.detail = "Your account is pending activation by our team."  # ty: ignore[invalid-assignment]
+                        elif user.approved is False:
+                            exc.detail = "Your account was declined."  # ty: ignore[invalid-assignment]
                     logger.info(f"User {user} is not active. Error message: {exc.detail}")
             raise exc from None
 

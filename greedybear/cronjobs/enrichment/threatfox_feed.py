@@ -44,19 +44,19 @@ class ThreatFoxCron(HttpEnrichmentJob):
 
         return json_data.get("data", [])
 
-    def _parse_feed(self, iocs_data: list) -> dict[str, list[dict]]:
+    def _parse_feed(self, raw_data: list) -> dict[str, list[dict]]:
         """
         Parse ThreatFox IOC data into a dict keyed by validated IP address.
 
         Args:
-            iocs_data: Raw IOC data from ThreatFox API.
+            raw_data: Raw IOC data from ThreatFox API.
 
         Returns:
             Dict mapping IP address -> list of enrichment dicts.
         """
         feed_by_ip: dict[str, list[dict]] = {}
 
-        for ioc_data in iocs_data:
+        for ioc_data in raw_data:
             ioc_value = ioc_data.get("ioc", "")
             ioc_type = ioc_data.get("ioc_type", "")
 
@@ -65,9 +65,11 @@ class ThreatFoxCron(HttpEnrichmentJob):
             if not ip_addr:
                 continue
 
+fix/ipv6-classification-and-enrichment
             # Validate the IP — accept both IPv4 and IPv6
             ip_addr_stripped = ip_addr.strip()
             if not is_ip_address(ip_addr_stripped):
+
                 continue
 
             # Check if IP is global (not private, loopback, etc.)

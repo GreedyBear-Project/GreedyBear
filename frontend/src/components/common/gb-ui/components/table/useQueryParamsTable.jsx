@@ -1,5 +1,5 @@
 import React from "react";
-import { useNavigate, useLocation } from "react-router-dom";
+import { useSearchParams } from "react-router-dom";
 
 import useAsyncDebounce from "../../hooks/useAsyncDebounce";
 
@@ -10,57 +10,105 @@ import {
   deserializeSortByParams,
 } from "./queryParamsUtils";
 
-/**
-  This function automatically defines the params to be used in the request based on the filters set in the table and the URL search parameters.
-*/
-function useQueryParamsTable() {
-  // react-router
-  const navigate = useNavigate();
-  const location = useLocation();
+function useTableSearchParams() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const updateSearchParams = React.useCallback(
+    (values, removedKeys = []) =>
+      setSearchParams(
+        (current) => {
+          const next = new URLSearchParams(current);
+          removedKeys.forEach((key) => next.delete(key));
+          Object.entries(values).forEach(([key, value]) =>
+            next.set(key, value),
+          );
+          return next;
+        },
+        { replace: true },
+      ),
+    [setSearchParams],
+  );
+  return [searchParams, updateSearchParams];
+}
 
-  // Set the params based on url search params, if no parameter is set in the url it returns an empty dict
-  const [params, setParams] = React.useState(() => {
-    const urlParams = Object.fromEntries(new URLSearchParams(location.search));
-    return Object.keys(urlParams).length ? urlParams : {};
-  });
+export function useTableFilters(defaultValues) {
+  const [searchParams, updateSearchParams] = useTableSearchParams();
+  const filters = React.useMemo(
+    () =>
+      Object.fromEntries(
+        Object.entries(defaultValues).map(([key, fallback]) => [
+          key,
+          searchParams.get(key) || fallback,
+        ]),
+      ),
+    [defaultValues, searchParams],
+  );
+  const applyFilters = React.useCallback(
+    (values) => {
+      const applied = {};
+      for (const [key, fallback] of Object.entries(defaultValues)) {
+        const value = values[key]?.trim();
+        if (value && value !== fallback) applied[key] = value;
+      }
+      updateSearchParams(applied, ["page", ...Object.keys(defaultValues)]);
+    },
+    [defaultValues, updateSearchParams],
+  );
+  const resetFilters = React.useCallback(
+    () =>
+      updateSearchParams({}, [
+        "page",
+        "ordering",
+        ...Object.keys(defaultValues),
+      ]),
+    [defaultValues, updateSearchParams],
+  );
+  return {
+    filters,
+    applyFilters,
+    resetFilters,
+    hasOrdering: searchParams.has("ordering"),
+  };
+}
 
-  // The table state changes every time the url params are modified, therefore every time some filters are modified
+function useQueryParamsTable(columns) {
+  const [searchParams, updateSearchParams] = useTableSearchParams();
+  const params = React.useMemo(
+    () => Object.fromEntries(searchParams),
+    [searchParams],
+  );
+  const columnFilterKeys = React.useMemo(
+    () =>
+      (columns || [])
+        .filter((column) => column.Filter)
+        .map((column) => column.id || column.accessor),
+    [columns],
+  );
   const tableInitialState = React.useMemo(() => {
     const { ordering, page, ...filters } = params;
     return {
       pageIndex: page ? parseInt(page - 1, 10) : 0,
       sortBy: ordering ? deserializeSortByParams(ordering) : [],
-      filters: filters ? deserializeFilterParams(filters) : [],
+      filters: deserializeFilterParams(filters).filter(({ id }) =>
+        columnFilterKeys.includes(id),
+      ),
     };
-  }, [params]);
+  }, [columnFilterKeys, params]);
 
-  // Update query params to match table state and navigate to a page with the new params
-  React.useEffect(() => {
-    const qs = new URLSearchParams(params).toString();
-    const search = qs ? `?${qs}` : "";
-    if (search !== location.search) navigate({ search }, { replace: true });
-  }, [navigate, params, location.search]);
-
-  // callbacks
+  const onPageChange = useAsyncDebounce((page) => updateSearchParams({ page }));
   const onTableFilterDebounced = useAsyncDebounce(
     (filters) =>
-      setParams(({ ordering }) => ({
-        ...(ordering ? { ordering } : {}), // only include 'ordering' key if it defined
-        ...serializeFilterParams(filters), // only serialize 'filters' field
-      })),
+      updateSearchParams(serializeFilterParams(filters), [
+        "page",
+        ...columnFilterKeys,
+      ]),
     500,
-  ); // Debounce filter call for 500ms
-
-  const onTableSortDebounced = useAsyncDebounce(
-    (sortBy) =>
-      sortBy?.length
-        ? setParams(({ ordering, ...others }) => ({
-            ...others,
-            ordering: serializeSortByParams(sortBy), // override only 'ordering' key
-          }))
-        : setParams(({ ordering, ...others }) => others), // if sortBy has been reset remove the 'orgering' key
-    500,
-  ); // Debounce sortBy call for 500ms
+  );
+  const onTableSortChange = useAsyncDebounce((sortBy) =>
+    updateSearchParams(
+      sortBy.length ? { ordering: serializeSortByParams(sortBy) } : {},
+      ["ordering"],
+    ),
+  );
 
   const tableStateReducer = React.useCallback(
     (newState, action) => {
@@ -73,23 +121,21 @@ function useQueryParamsTable() {
 
       switch (action.type) {
         case "gotoPage":
-          setParams((currParams) => ({
-            ...currParams,
-            page: pageIndex + 1,
-          }));
+          onPageChange(pageIndex + 1);
           break;
         case "setFilter":
           onTableFilterDebounced(filters);
           break;
         case "toggleSortBy":
-          onTableSortDebounced(sortBy);
+          onTableSortChange(sortBy);
           break;
         default:
           break;
       }
+
       return newState;
     },
-    [setParams, onTableFilterDebounced, onTableSortDebounced],
+    [onPageChange, onTableFilterDebounced, onTableSortChange],
   );
 
   return [params, tableInitialState, tableStateReducer];
