@@ -22,7 +22,7 @@
     "prop-types": "^15.8.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "react-grid-layout": "^2.4.0",
+    "react-grid-layout": "^3.1.0",
     "react-icons": "^5.7.0",
     "react-router-dom": "^7.18.8",
     "react-use": "^17.6.1",
