@@ -2,7 +2,6 @@
 # See the file 'LICENSE' for copying permission.
 import logging
 
-from certego_saas.apps.auth.backend import CookieTokenAuthentication
 from django.conf import settings
 from django.http import Http404, HttpResponseBadRequest
 from rest_framework import status
@@ -14,6 +13,7 @@ from rest_framework.decorators import (
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
+from api.authentication import CSRFProtectedCookieTokenAuthentication
 from api.views.utils import UnableToExtractSourceIPError, get_request_source_ip
 from greedybear.consts import GET
 from greedybear.models import IOC, CommandSequence, CowrieSession, Statistics, ViewType
@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 
 @api_view([GET])
-@authentication_classes([CookieTokenAuthentication])
+@authentication_classes([CSRFProtectedCookieTokenAuthentication])
 @permission_classes([IsAuthenticated])
 def command_sequence_view(request):
     """
@@ -64,15 +64,19 @@ def command_sequence_view(request):
 
     if is_ip_address(observable):
         sessions = CowrieSession.objects.filter(source__name=observable, start_time__isnull=False, commands__isnull=False)
-        sequences = {s.commands for s in sessions}
-        seqs = [
-            {
-                "time": s.start_time,
-                "command_sequence": "\n".join(s.commands.commands),
-                "command_sequence_hash": s.commands.commands_hash,
-            }
-            for s in sessions
-        ]
+        sequences: set[CommandSequence] = set()
+        seqs = []
+        for session in sessions:
+            if session.commands is None:
+                continue
+            sequences.add(session.commands)
+            seqs.append(
+                {
+                    "time": session.start_time,
+                    "command_sequence": "\n".join(session.commands.commands),
+                    "command_sequence_hash": session.commands.commands_hash,
+                }
+            )
         related_iocs = IOC.objects.filter(cowriesession__commands__in=sequences).distinct().only("name")
         if include_similar:
             related_clusters = {s.cluster for s in sequences if s.cluster is not None}
@@ -95,16 +99,10 @@ def command_sequence_view(request):
             seqs = CommandSequence.objects.filter(cluster=seq.cluster) if include_similar and seq.cluster is not None else [seq]
             commands = ["\n".join(seq.commands) for seq in seqs]
             sessions = CowrieSession.objects.filter(commands__in=seqs, start_time__isnull=False)
-            iocs = [
-                {
-                    "time": s.start_time,
-                    "ip": s.source.name,
-                }
-                for s in sessions
-            ]
+            timed_iocs = [(s.start_time, s.source.name) for s in sessions if s.start_time is not None]
             data = {
                 "commands": commands,
-                "iocs": sorted(iocs, key=lambda d: d["time"], reverse=True),
+                "iocs": [{"time": start_time, "ip": ip} for start_time, ip in sorted(timed_iocs, key=lambda pair: pair[0], reverse=True)],
             }
             if settings.FEEDS_LICENSE:
                 data["license"] = settings.FEEDS_LICENSE

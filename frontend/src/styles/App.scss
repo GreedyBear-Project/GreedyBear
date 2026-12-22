@@ -137,6 +137,19 @@ section.fixed-bottom {
   z-index: 99999 !important;
 }
 
+// rendered in the document body, outside the dashboard card
+.feeds-types-tooltip {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 99999;
+  padding: 10px;
+  white-space: nowrap;
+  pointer-events: none;
+  background-color: $darker;
+  border-radius: 5px;
+}
+
 .feeds-details-popover {
   .popover {
     background-color: $darker;

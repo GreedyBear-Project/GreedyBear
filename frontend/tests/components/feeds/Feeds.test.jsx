@@ -1,8 +1,9 @@
 import React from "react";
 import "@testing-library/jest-dom";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import { BrowserRouter, MemoryRouter } from "react-router-dom";
 import userEvent from "@testing-library/user-event";
+import useAxios from "axios-hooks";
 import Feeds from "../../../src/components/feeds/Feeds";
 
 // mock the multiselectdrop as a native select multiple
@@ -29,31 +30,42 @@ vi.mock("../../../src/components/feeds/MultiSelectDropdown", () => {
   return { MultiSelectDropdown };
 });
 
+// Fixture shared with the axios-hooks mock below so the REAL useDataTable and
+// the REAL DataTable render instead of a stub table.
+const feeds = vi.hoisted(() => ({
+  count: 11,
+  total_pages: 2,
+  results: {
+    license: "licenseTest",
+    iocs: [
+      {
+        value: "test",
+        SCANNER: true,
+        PAYLOAD_REQUEST: true,
+        first_seen: "2023-03-15",
+        last_seen: "2023-03-15",
+        attack_count: 1,
+        feed_type: "cowrie",
+      },
+    ],
+  },
+}));
+
+// useDataTable fetches through axios-hooks; stub the transport, not the hook,
+// so the real DataTable (and therefore TanStack Table v9) is exercised.
+// axios-hooks' default export IS the useAxios hook.
+vi.mock("axios-hooks", () => ({
+  default: vi.fn(() => [
+    { data: feeds, loading: false, error: undefined },
+    vi.fn(),
+  ]),
+}));
+
 vi.mock(
   "../../../src/components/common/gb-ui/index",
   async (importOriginal) => {
     const originalModule = await importOriginal();
 
-    const feeds = {
-      count: 1,
-      total_pages: 1,
-      results: {
-        license: "licenseTest",
-        iocs: [
-          {
-            value: "test",
-            SCANNER: true,
-            PAYLOAD_REQUEST: true,
-            first_seen: "2023-03-15",
-            last_seen: "2023-03-15",
-            attack_count: 1,
-            feed_type: "cowrie",
-          },
-        ],
-      },
-    };
-
-    const MockTableComponent = () => <div>table</div>;
     const loader = (props) => {
       return <originalModule.Loader loading={false} {...props} />;
     };
@@ -82,13 +94,8 @@ vi.mock(
         ["Honeytrap", "Glutton", "CitrixHoneypot", "Cowrie"],
         loader,
       ]),
-
-      useDataTable: vi.fn(() => [
-        feeds,
-        <MockTableComponent key="mock-table" />,
-        vi.fn(),
-        vi.fn(),
-      ]),
+      // NB: useDataTable is deliberately NOT mocked so the real DataTable
+      // (TanStack Table v9) is rendered in these tests.
     };
   },
 );
@@ -244,16 +251,15 @@ describe("Feeds component", () => {
     });
 
     test("selecting multiple types passes comma-separated feed_type to the table", async () => {
-      const { useDataTable } =
-        await import("../../../src/components/common/gb-ui/index");
+      const { default: useAxiosMock } = await import("axios-hooks");
       const { user, feedTypeSelect } = await renderFeeds();
 
       await user.selectOptions(feedTypeSelect, ["cowrie", "honeytrap"]);
 
       await waitFor(() => {
-        const lastCall =
-          useDataTable.mock.calls[useDataTable.mock.calls.length - 1];
-        const feedTypes = lastCall[0].params.feed_type.split(",");
+        const { calls } = useAxiosMock.mock;
+        const [requestConfig] = calls[calls.length - 1];
+        const feedTypes = `${requestConfig.params.feed_type}`.split(",");
 
         expect(feedTypes).toContain("cowrie");
         expect(feedTypes).toContain("honeytrap");
@@ -314,6 +320,45 @@ describe("Feeds component", () => {
       });
     });
 
+    test.each([
+      ["sorting only", "/"],
+      ["sorting and a filter on page 2", "/?attack_type=scanner&page=2"],
+    ])("clears %s when reset", async (_case, url) => {
+      window.history.replaceState({}, "", url);
+      const user = userEvent.setup();
+      render(
+        <BrowserRouter>
+          <Feeds />
+        </BrowserRouter>,
+      );
+
+      const sortHeader = () =>
+        screen.getByRole("columnheader", { name: "Last Seen" });
+      await user.click(
+        within(sortHeader()).getByRole("button", { name: "Last Seen" }),
+      );
+      await waitFor(() => {
+        expect(
+          new URLSearchParams(window.location.search).has("ordering"),
+        ).toBe(true);
+        expect(sortHeader()).toHaveClass("text-primary");
+      });
+
+      const resetButton = screen.getByRole("button", { name: "Reset filters" });
+      expect(resetButton).toBeEnabled();
+      await user.click(resetButton);
+
+      await waitFor(() => {
+        expect(window.location.search).toBe("");
+        expect(screen.getByLabelText("Attack type:")).toHaveValue("all");
+        expect(sortHeader()).not.toHaveClass("text-primary");
+        expect(resetButton).toBeDisabled();
+        const { params } = useAxios.mock.lastCall[0];
+        expect(params).toMatchObject({ page: 1, attack_type: "all" });
+        expect(params).not.toHaveProperty("ordering");
+      });
+    });
+
     test("resets all filters to defaults and disables itself when clicked", async () => {
       const user = userEvent.setup();
       render(
@@ -363,6 +408,86 @@ describe("Feeds component", () => {
   // ─── NEW: URL query param persistence tests ───────────────────────────────
 
   describe("URL query param persistence", () => {
+    test("restores the applied filter and page from the generated URL", async () => {
+      const user = userEvent.setup();
+      const renderPage = () =>
+        render(
+          <BrowserRouter>
+            <Feeds />
+          </BrowserRouter>,
+        );
+      const { unmount } = renderPage();
+      await user.selectOptions(
+        screen.getByLabelText("Attack type:"),
+        "scanner",
+      );
+      await waitFor(() =>
+        expect(useAxios).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            params: expect.objectContaining({ attack_type: "scanner" }),
+          }),
+        ),
+      );
+      const pager = await screen.findByRole("navigation", {
+        name: "Data Table Pagination",
+      });
+      await user.click(within(pager).getByText("2"));
+      await waitFor(() =>
+        expect(new URLSearchParams(window.location.search).get("page")).toBe(
+          "2",
+        ),
+      );
+
+      unmount();
+      renderPage();
+
+      expect(screen.getByLabelText("Attack type:")).toHaveValue("scanner");
+      expect(
+        within(
+          await screen.findByRole("navigation", {
+            name: "Data Table Pagination",
+          }),
+        )
+          .getByText("2")
+          .closest("li"),
+      ).toHaveClass("active");
+      expect(useAxios).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          params: expect.objectContaining({
+            attack_type: "scanner",
+            page: "2",
+          }),
+        }),
+      );
+
+      await user.selectOptions(
+        screen.getByLabelText("Attack type:"),
+        "payload_request",
+      );
+      await waitFor(() =>
+        expect(useAxios).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            params: expect.objectContaining({
+              attack_type: "payload_request",
+              page: 1,
+            }),
+          }),
+        ),
+      );
+      expect(new URLSearchParams(window.location.search).has("page")).toBe(
+        false,
+      );
+      expect(
+        within(
+          await screen.findByRole("navigation", {
+            name: "Data Table Pagination",
+          }),
+        )
+          .getByText("1")
+          .closest("li"),
+      ).toHaveClass("active");
+    });
+
     test("initializes filters from URL query params on page load", async () => {
       render(
         <MemoryRouter

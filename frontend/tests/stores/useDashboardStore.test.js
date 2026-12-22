@@ -1,20 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-const localStorageStore = {};
-const localStorageMock = {
-  getItem: vi.fn((key) => localStorageStore[key] ?? null),
-  setItem: vi.fn((key, value) => {
-    localStorageStore[key] = value;
-  }),
-  removeItem: vi.fn((key) => {
-    delete localStorageStore[key];
-  }),
-  clear: vi.fn(() => {
-    Object.keys(localStorageStore).forEach((k) => delete localStorageStore[k]);
-  }),
-};
-Object.defineProperty(global, "localStorage", { value: localStorageMock });
-
 vi.mock("axios", () => ({
   default: { get: vi.fn(), put: vi.fn(), delete: vi.fn() },
 }));
@@ -57,7 +42,7 @@ describe("useDashboardStore", () => {
   });
 
   afterEach(() => {
-    localStorageMock.clear();
+    localStorage.clear();
   });
 
   // Initial state
@@ -170,18 +155,51 @@ describe("useDashboardStore", () => {
       );
     });
 
+    test("restores and persists defaults when the saved layout was removed", async () => {
+      useDashboardStore.setState({ ...CUSTOM_LAYOUT, isDirty: true });
+      axios.get.mockResolvedValue({ data: { layout: null } });
+
+      await useDashboardStore.getState().loadFromServer();
+
+      expect(useDashboardStore.getState()).toMatchObject({
+        widgetConfigs: WIDGET_CONFIGS,
+        layouts: DASHBOARD_LAYOUTS,
+        isDirty: false,
+        serverSynced: true,
+      });
+      const persisted = JSON.parse(
+        localStorage.getItem("greedybear-dashboard-config"),
+      );
+      expect(persisted.state).toMatchObject({
+        widgetConfigs: WIDGET_CONFIGS,
+        layouts: DASHBOARD_LAYOUTS,
+        isDirty: false,
+      });
+    });
+
+    test("preserves cached layout when the response omits the layout field", async () => {
+      useDashboardStore.setState(CUSTOM_LAYOUT);
+      axios.get.mockResolvedValue({ data: {} });
+
+      await useDashboardStore.getState().loadFromServer();
+
+      expect(useDashboardStore.getState()).toMatchObject(CUSTOM_LAYOUT);
+    });
+
     test("skips fetch when already synced", async () => {
       useDashboardStore.setState({ serverSynced: true });
       await useDashboardStore.getState().loadFromServer();
       expect(axios.get).not.toHaveBeenCalled();
     });
 
-    test("leaves defaults on network error", async () => {
+    test("preserves cached layout and allows a retry on network error", async () => {
+      useDashboardStore.setState(CUSTOM_LAYOUT);
       axios.get.mockRejectedValue(new Error("network error"));
       await useDashboardStore.getState().loadFromServer();
-      expect(useDashboardStore.getState().widgetConfigs).toEqual(
-        WIDGET_CONFIGS,
-      );
+      expect(useDashboardStore.getState()).toMatchObject({
+        ...CUSTOM_LAYOUT,
+        serverSynced: false,
+      });
     });
   });
 
