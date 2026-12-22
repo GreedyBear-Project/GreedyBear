@@ -78,8 +78,8 @@ function FeedsTable({ tableParams, onDataLoad, onSortChange }) {
     }
   }, [feedsData, onDataLoad]);
 
-  // if the current prioritization mode overrides ordering on the backend
-  // notify the parent so it can reset prioritization to "recent".
+  // If the current prioritization mode overrides ordering on the backend,
+  // notify the parent to clear the ordering query parameter.
   React.useEffect(() => {
     const params = new URLSearchParams(location.search);
     if (
@@ -95,7 +95,7 @@ function FeedsTable({ tableParams, onDataLoad, onSortChange }) {
 }
 
 export default function Feeds() {
-  const { filters, applyFilters, resetFilters, hasOrdering } =
+  const { filters, applyFilters, resetFilters, clearOrdering, hasOrdering } =
     useTableFilters(DEFAULT_VALUES);
   const [feedsData, setFeedsData] = React.useState(null);
   const rawDataUrl = `${FEEDS_BASE_URI}/${filters.feed_type}/${filters.attack_type}/${filters.prioritize}.json?ioc_type=${filters.ioc_type}`;
@@ -119,8 +119,8 @@ export default function Feeds() {
   );
 
   const handleSortChange = React.useCallback(() => {
-    applyFilters({ ...filters, prioritize: DEFAULT_VALUES.prioritize });
-  }, [applyFilters, filters]);
+    clearOrdering();
+  }, [clearOrdering]);
 
   return (
     <Container>
