@@ -3,11 +3,15 @@
 import logging
 
 from django.contrib import admin, messages
+from django.contrib.admin.actions import delete_selected as delete_selected_action
+from django.db import IntegrityError, router, transaction
 from django.db.models import Q
+from django.http import HttpResponseRedirect
+from django.urls import reverse
 from django.utils.html import format_html
-from django.utils.translation import ngettext
+from django.utils.translation import gettext_lazy, ngettext
 
-from greedybear.cache import invalidate_ioc_cache
+from greedybear.cache import invalidate_ioc_cache, invalidate_trending_cache
 from greedybear.models import (
     IOC,
     APISource,
@@ -37,10 +41,16 @@ MAX_LISTED_ITEMS = 6
 TITLE_MAX_CHARS = 2000
 
 
+def invalidate_api_caches() -> None:
+    """Invalidate the cached feeds, statistics and trending responses."""
+    invalidate_ioc_cache()
+    invalidate_trending_cache()
+
+
 class GreedyBearModelAdmin(admin.ModelAdmin):
     """Base admin class for all GreedyBear models.
 
-    Every admin write invalidates the IOC cache, so feeds and statistics
+    Every admin write invalidates the IOC and trending caches, so feeds and statistics
     reflect the change on the next request.
     """
 
@@ -49,15 +59,15 @@ class GreedyBearModelAdmin(admin.ModelAdmin):
     def save_related(self, request, form, formsets, change):
         # runs after save_model, once M2M fields and inlines are saved too
         super().save_related(request, form, formsets, change)
-        invalidate_ioc_cache()
+        invalidate_api_caches()
 
     def delete_model(self, request, obj):
         super().delete_model(request, obj)
-        invalidate_ioc_cache()
+        invalidate_api_caches()
 
     def delete_queryset(self, request, queryset):
         super().delete_queryset(request, queryset)
-        invalidate_ioc_cache()
+        invalidate_api_caches()
 
 
 def collapsed_list_display(attribute, description=None, max_items=MAX_LISTED_ITEMS):
@@ -297,7 +307,7 @@ class HoneypotAdmin(GreedyBearModelAdmin):
         number_updated = honeypots.update(active=False)
         # update() bypasses save_related, so invalidate explicitly
         if number_updated:
-            invalidate_ioc_cache()
+            invalidate_api_caches()
         self.message_user(
             request,
             ngettext(
@@ -315,7 +325,7 @@ class HoneypotAdmin(GreedyBearModelAdmin):
         honeypots = queryset.filter(enableable).all()
         number_updated = honeypots.update(active=True)
         if number_updated:
-            invalidate_ioc_cache()
+            invalidate_api_caches()
         self.message_user(
             request,
             ngettext(
@@ -330,11 +340,42 @@ class HoneypotAdmin(GreedyBearModelAdmin):
 
 @admin.register(APISource)
 class APISourceModelAdmin(GreedyBearModelAdmin):
+    actions = ["delete_selected"]
     list_display = ["name", "user", "is_active", "invalid_event_count", "created_at", "last_activity"]
     list_filter = ["is_active"]
     search_fields = ["name", "user__username"]
     search_help_text = "search by source name or username"
     readonly_fields = ["created_at", "last_activity", "invalid_event_count"]
+
+    def delete_view(self, request, object_id, extra_context=None):
+        try:
+            return super().delete_view(request, object_id, extra_context)
+        except IntegrityError as error:
+            self._report_sensor_address_conflict(request, error)
+            if self.has_view_or_change_permission(request):
+                return HttpResponseRedirect(reverse("admin:greedybear_apisource_change", args=[object_id], current_app=self.admin_site.name))
+            return HttpResponseRedirect(request.get_full_path())
+
+    @admin.action(permissions=["delete"], description=gettext_lazy("Delete selected %(verbose_name_plural)s"))
+    def delete_selected(self, request, queryset):
+        try:
+            # Django logs the deletion before deleting the selection. Roll both back together.
+            with transaction.atomic(using=router.db_for_write(self.model)):
+                return delete_selected_action(self, request, queryset)
+        except IntegrityError as error:
+            self._report_sensor_address_conflict(request, error)
+            return None
+
+    def _report_sensor_address_conflict(self, request, error: IntegrityError) -> None:
+        diagnostics = getattr(error.__cause__, "diag", None)
+        if getattr(diagnostics, "constraint_name", None) != "unique_internal_sensor_address":
+            raise error
+        self.message_user(
+            request,
+            "Deleting the API source would leave more than one sensor with the same IP address. "
+            'To stop new submissions and keep the sensor history, edit the source and uncheck "Is active".',
+            messages.ERROR,
+        )
 
 
 @admin.register(EventStatus)

@@ -1,10 +1,10 @@
 from datetime import date, timedelta
 
 import django_filters
-from django.db.models import Count, Q, QuerySet
+from django.db.models import Count, Exists, OuterRef, Q, QuerySet
 from django.utils import timezone
 
-from greedybear.models import IOC, HoneypotPayload
+from greedybear.models import IOC, HoneypotPayload, Tag
 
 
 class FeedsFilterSet(django_filters.FilterSet):
@@ -13,8 +13,6 @@ class FeedsFilterSet(django_filters.FilterSet):
     min_expected_interactions = django_filters.NumberFilter(field_name="expected_interactions", lookup_expr="gte")
     start_date = django_filters.DateFilter(field_name="last_seen", lookup_expr="gte")
     end_date = django_filters.DateFilter(method="filter_end_date")
-    tag_key = django_filters.CharFilter(field_name="tags__key", lookup_expr="iexact")
-    tag_value = django_filters.CharFilter(field_name="tags__value", lookup_expr="icontains")
 
     attack_type = django_filters.CharFilter(method="filter_attack_type")
     ioc_type = django_filters.CharFilter(method="filter_ioc_type")
@@ -30,7 +28,21 @@ class FeedsFilterSet(django_filters.FilterSet):
 
     class Meta:
         model = IOC
-        fields = []  # all filters are declared explicitly above
+        fields = []
+
+    def filter_queryset(self, queryset: QuerySet) -> QuerySet:
+        """Match the supplied key and value on the same tag without limiting the tags included in the feed."""
+        queryset = super().filter_queryset(queryset)
+        tag_filters = {}
+        if key := self.data.get("tag_key"):
+            tag_filters["key__iexact"] = key
+        if value := self.data.get("tag_value"):
+            tag_filters["value__icontains"] = value
+        if not tag_filters:
+            return queryset
+
+        matching_tags = Tag.objects.filter(ioc_id=OuterRef("pk"), **tag_filters)
+        return queryset.filter(Exists(matching_tags))
 
     def filter_attack_type(self, queryset: QuerySet, name: str, value: str) -> QuerySet:
         if value and value != "all":

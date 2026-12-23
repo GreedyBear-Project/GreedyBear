@@ -168,6 +168,16 @@ class FeedsViewTestCase(CustomTestCase):
         self.assertIn(self.ioc.name, returned_values)
         self.assertIn(self.ioc_domain.name, returned_values)
 
+    def test_paginated_feed_asn(self):
+        """Expose an integer for a known ASN and null for an IOC without one."""
+        response = self.client.get("/api/feeds/?page=1")
+        self.assertEqual(response.status_code, 200)
+        iocs = {ioc["value"]: ioc for ioc in response.json()["results"]["iocs"]}
+        for name, expected_asn in ((self.ioc.name, int(self.as_obj.asn)), (self.ioc_domain.name, None)):
+            with self.subTest(name=name):
+                self.assertEqual(iocs[name]["asn"], expected_asn)
+                self.assertNotIn("autonomous_system_id", iocs[name])
+
     def test_400_feeds_pagination_rejects_advanced_only_params(self):
         # feed_size is only accepted by the advanced feed
         response = self.client.get("/api/feeds/?page_size=10&page=1&feed_type=all&attack_type=all&feed_size=1")

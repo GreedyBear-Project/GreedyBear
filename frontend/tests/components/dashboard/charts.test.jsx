@@ -55,7 +55,19 @@ vi.mock("recharts", async (importOriginal) => {
     YAxis: () => null,
     CartesianGrid: () => null,
     Legend: () => null,
-    Tooltip: () => null,
+    Tooltip: ({ portal, content }) => (
+      <div
+        data-testid="tooltip"
+        data-in-body={String(portal === document.body)}
+      >
+        {content &&
+          React.cloneElement(content, {
+            active: true,
+            payload: [{ name: "cowrie", value: 100, color: "#aabbcc" }],
+            coordinate: { x: 0, y: 0 },
+          })}
+      </div>
+    ),
     Cell: () => null,
   };
 });
@@ -149,6 +161,36 @@ describe("Charts Components", () => {
       expect(screen.getByTestId("composed-chart")).toHaveAttribute(
         "data-reverse-stack-order",
         "true",
+      ),
+    );
+  });
+
+  test("FeedsTypesChart renders its tooltip outside the card", async () => {
+    axios.get.mockResolvedValue({ data: ONE_DAY_TYPES });
+    render(<FeedsTypesChart />);
+    await waitFor(() =>
+      expect(screen.getByTestId("tooltip")).toHaveAttribute(
+        "data-in-body",
+        "true",
+      ),
+    );
+  });
+
+  test("FeedsTypesChart uses its own tooltip and gives it the chart position", async () => {
+    axios.get.mockResolvedValue({ data: ONE_DAY_TYPES });
+    render(<FeedsTypesChart />);
+    expect(await screen.findByText("Total : 100")).toBeInTheDocument();
+    // only positioned if the chart reference is set
+    expect(screen.getByTestId("tooltip").firstChild.style.left).not.toBe("");
+  });
+
+  test("FeedsSourcesChart keeps its tooltip inside the chart", async () => {
+    axios.get.mockResolvedValue({ data: ONE_DAY_FEED });
+    render(<FeedsSourcesChart />);
+    await waitFor(() =>
+      expect(screen.getByTestId("tooltip")).toHaveAttribute(
+        "data-in-body",
+        "false",
       ),
     );
   });

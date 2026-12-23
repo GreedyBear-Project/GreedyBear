@@ -3,6 +3,7 @@ import json
 from datetime import datetime, timedelta
 from unittest.mock import patch
 
+from certego_saas.apps.user.models import User
 from django.conf import settings
 from django.core import signing
 from django.core.cache import cache
@@ -126,6 +127,19 @@ class FeedsAdvancedViewTestCase(CustomTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["count"], 3)
         self.assertEqual(response.json()["total_pages"], 1)
+
+    def test_200_feeds_include_reputation_blank_entry_includes_unlabelled_iocs(self):
+        """A blank entry, e.g. the trailing `;` in `mass scanner;`, stands for IOCs without reputation."""
+        response = self.client.get("/api/feeds/advanced/?include_reputation=mass%20scanner;")
+        self.assertEqual(response.status_code, 200)
+        values = {ioc["value"] for ioc in response.json()["iocs"]}
+        self.assertEqual(values, {self.ioc.name, self.ioc_2.name, self.ioc_domain.name})
+
+    def test_200_feeds_exclude_reputation_blank_entry_excludes_unlabelled_iocs(self):
+        response = self.client.get("/api/feeds/advanced/?exclude_reputation=tor%20exit;")
+        self.assertEqual(response.status_code, 200)
+        values = {ioc["value"] for ioc in response.json()["iocs"]}
+        self.assertEqual(values, {self.ioc_2.name})
 
     def test_400_feeds_pagination(self):
         response = self.client.get("/api/feeds/advanced/?paginate=true&page_size=10&page=1&attack_type=test")
@@ -397,13 +411,17 @@ class FeedsEnhancementsTestCase(CustomTestCase):
     # ── Advanced filtering ────────────────────────────────────────────────────
 
     def test_filter_by_asn(self):
-        """Filter by ASN returns only matching IOC."""
-        response = self.client.get("/api/feeds/advanced/?asn=11111")
-        self.assertEqual(response.status_code, 200)
-        iocs = response.json()["iocs"]
-        self.assertEqual(len(iocs), 1)
-        self.assertEqual(iocs[0]["value"], self.ioc.name)
-        self.assertEqual(iocs[0]["asn"], 11111)
+        """Return the matching IOC and its numeric ASN with either pagination setting."""
+        for paginate in ("false", "true"):
+            with self.subTest(paginate=paginate):
+                response = self.client.get(f"/api/feeds/advanced/?asn=11111&paginate={paginate}")
+                self.assertEqual(response.status_code, 200)
+                data = response.json()
+                iocs = data["results"]["iocs"] if paginate == "true" else data["iocs"]
+                self.assertEqual(len(iocs), 1)
+                self.assertEqual(iocs[0]["value"], self.ioc.name)
+                self.assertEqual(iocs[0]["asn"], 11111)
+                self.assertNotIn("autonomous_system_id", iocs[0])
 
     def test_filter_by_min_score(self):
         """Filter by min_score=0.5 excludes low-score IOC."""
@@ -822,6 +840,88 @@ class FeedsEnhancementsTestCase(CustomTestCase):
         response = self.client.get("/api/feeds/advanced/?format=csv")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response["Content-Type"], "text/csv")
+
+
+class ConsumeFeedDeactivatedOwnerTestCase(CustomTestCase):
+    """A share link stops working while the account that created it is deactivated."""
+
+    def setUp(self):
+        super().setUp()
+        self.owner = User.objects.create_user(
+            username="share-owner",
+            email="share-owner@example.com",
+            password="test-password",
+        )
+        self.owner_client = APIClient()
+        self.owner_client.force_authenticate(user=self.owner)
+        self.anon_client = APIClient()
+
+    def _share(self, query: str = "") -> str:
+        """Share a feed as the owner and return the token of the link."""
+        response = self.owner_client.post(f"/api/feeds/share{query}")
+        self.assertEqual(response.status_code, 200)
+        return response.json()["url"].split("/api/feeds/consume/")[1]
+
+    def _consume(self, token: str):
+        return self.anon_client.get(f"/api/feeds/consume/{token}")
+
+    def _set_owner_active(self, is_active: bool) -> None:
+        self.owner.is_active = is_active
+        self.owner.save(update_fields=["is_active"])
+
+    def _assert_rejected(self, response) -> None:
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["errors"]["non_field_errors"][0], "Invalid or expired token")
+
+    def test_consume_rejected_after_owner_deactivated(self):
+        """Links are rejected in every output shape once their owner is deactivated."""
+        queries = {"json": "", "paginated": "?paginate=true", "ndjson": "?format=ndjson"}
+        tokens = {output: self._share(query) for output, query in queries.items()}
+        for output, token in tokens.items():
+            with self.subTest(output=output):
+                self.assertEqual(self._consume(token).status_code, 200)
+
+        self._set_owner_active(False)
+
+        for output, token in tokens.items():
+            with self.subTest(output=output):
+                self._assert_rejected(self._consume(token))
+
+    def test_cached_response_not_served_after_owner_deactivated(self):
+        """The token is validated before the response cache is read, so a cached feed is not served either."""
+        token = self._share()
+        response = self._consume(token)
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["iocs"])
+
+        self._set_owner_active(False)
+
+        self._assert_rejected(self._consume(token))
+
+    def test_consume_works_again_after_owner_reactivated(self):
+        """Unlike revoking, deactivating is reversible: the link works again once the owner is reactivated."""
+        token = self._share()
+        self._set_owner_active(False)
+        self._assert_rejected(self._consume(token))
+
+        self._set_owner_active(True)
+
+        response = self._consume(token)
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["iocs"])
+
+    def test_staff_can_revoke_link_of_deactivated_owner(self):
+        """Revoking does not check the owner, so staff can still revoke such a link for good."""
+        token = self._share()
+        self._set_owner_active(False)
+        staff_client = APIClient()
+        staff_client.force_authenticate(user=self.superuser)
+
+        response = staff_client.post(f"/api/feeds/revoke/{token}")
+
+        self.assertEqual(response.status_code, 200)
+        token_hash = hashlib.sha256(token.encode()).hexdigest()
+        self.assertTrue(ShareToken.objects.get(token_hash=token_hash).revoked)
 
 
 class FeedsAdvancedPayloadHashesTestCase(CustomTestCase):

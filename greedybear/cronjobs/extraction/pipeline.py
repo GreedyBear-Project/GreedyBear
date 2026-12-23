@@ -1,11 +1,11 @@
 import logging
 from collections import defaultdict
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 
 from django.db import transaction
 
-from greedybear.cache import Cache, invalidate_ioc_cache
-from greedybear.consts import API_CACHE_ALIAS, TRENDING_FEEDS_DATA_VERSION_KEY
+from greedybear.cache import invalidate_ioc_cache, invalidate_trending_cache
+from greedybear.consts import EXTRACTION_DELAY_SECONDS
 from greedybear.cronjobs.exceptions import RecoverableError
 from greedybear.cronjobs.extraction.bucket_updater import BucketUpdater
 from greedybear.cronjobs.extraction.hit import Hit, InvalidHitError
@@ -52,9 +52,15 @@ class ExtractionPipeline:
         runs were recorded has IOCs but no watermark yet; it looks back a single
         interval as before, so it does not extract the same data twice.
 
+        The window ends EXTRACTION_DELAY_SECONDS before the last interval boundary,
+        because hits only become searchable in Elasticsearch a few seconds after
+        they happened. Hits that arrive late are extracted by the next run.
+
         A window that starts before today's midnight is cut off at midnight, so
         the training that follows never sees data from today, no matter how late
-        the run starts or how far it has to catch up.
+        the run starts or how far it has to catch up. Because of the delay, the
+        run at 00:00 stops shortly before midnight, so the window reaches
+        midnight with the run after it, e.g. the run at 00:10.
 
         Args:
             now: Current point in time.
@@ -67,6 +73,7 @@ class ExtractionPipeline:
         if watermark is None and not self.ioc_repo.is_empty():
             max_lookback = EXTRACTION_INTERVAL
         window_start, window_end = get_catch_up_window(now, watermark, max_lookback, EXTRACTION_INTERVAL)
+        window_end -= timedelta(seconds=EXTRACTION_DELAY_SECONDS)
         midnight = datetime.combine(now.date(), time.min)
         if window_start < midnight:
             window_end = min(window_end, midnight)
@@ -92,14 +99,11 @@ class ExtractionPipeline:
             RecoverableError: If a chunk could not be processed for a reason worth retrying.
         """
         self.day_completed = False
-        now = datetime.now()
-
         if not self.elastic_repo.is_available:
-            # Nothing to extract and no watermark to follow. Training still
-            # has to happen daily, so it falls back to the first run after midnight.
-            self.day_completed = now.hour == 0 and now.minute < EXTRACTION_INTERVAL
+            # The standalone daily schedule handles training without Elasticsearch.
             return 0
 
+        now = datetime.now()
         window_start, window_end = self._extraction_window(now)
         if window_start >= window_end:
             self.log.info(f"Nothing to extract, data up to {window_start} was already extracted")
@@ -251,4 +255,4 @@ class ExtractionPipeline:
 
         if bucket_updater.total_update_count > 0:
             self.log.info("Invalidating feeds trending cache")
-            Cache(API_CACHE_ALIAS).bump_data_version(TRENDING_FEEDS_DATA_VERSION_KEY)
+            invalidate_trending_cache()

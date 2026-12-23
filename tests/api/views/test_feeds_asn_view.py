@@ -95,8 +95,8 @@ class FeedsASNViewTestCase(CustomTestCase):
         self.assertEqual(high_item["total_attack_count"], sum(i.attack_count for i in high_iocs))
         self.assertEqual(high_item["total_interaction_count"], sum(i.interaction_count for i in high_iocs))
         self.assertEqual(high_item["total_login_attempts"], sum(i.login_attempts for i in high_iocs))
-        self.assertAlmostEqual(high_item["expected_ioc_count"], sum(i.recurrence_probability for i in high_iocs))
-        self.assertAlmostEqual(high_item["expected_interactions"], sum(i.expected_interactions for i in high_iocs))
+        self.assertAlmostEqual(high_item["expected_ioc_count"], sum(v for v in (i.recurrence_probability for i in high_iocs) if v is not None))
+        self.assertAlmostEqual(high_item["expected_interactions"], sum(v for v in (i.expected_interactions for i in high_iocs) if v is not None))
 
         # validating first_seen / last_seen dynamically
         self.assertEqual(high_item["first_seen"], min(i.first_seen for i in high_iocs).isoformat())

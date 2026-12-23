@@ -21,6 +21,7 @@ class HoneypotPayloadSerializer(serializers.ModelSerializer):
         help_text="Attacker IPs (or other IOCs) linked to this payload.",
     )
     cowrie_sessions = serializers.SerializerMethodField(help_text="IDs of the Cowrie sessions that transferred this payload, as hex strings.")
+    has_file = serializers.SerializerMethodField(help_text="Whether a quarantined file is available for download.")
 
     class Meta:
         model = HoneypotPayload
@@ -31,6 +32,7 @@ class HoneypotPayloadSerializer(serializers.ModelSerializer):
             "sha1",
             "mime_type",
             "size",
+            "has_file",
             "source_honeypots",
             "sensors",
             "iocs",
@@ -47,3 +49,6 @@ class HoneypotPayloadSerializer(serializers.ModelSerializer):
 
     def get_cowrie_sessions(self, obj: HoneypotPayload) -> list[str]:
         return [f"{session.session_id:x}" for session in obj.cowrie_sessions.all()]
+
+    def get_has_file(self, obj: HoneypotPayload) -> bool:
+        return bool(obj.payload_file)

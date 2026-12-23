@@ -57,19 +57,19 @@ class EnrichmentRequestSerializer(serializers.Serializer):
     def validate(self, attrs):
         """
         Validate that the query is a valid IP address (IPv4/IPv6) or domain.
-        IP addresses are normalized so equivalent IPv6 forms match the stored IOC.
+        Normalize IP addresses and lowercase domains for the IOC lookup.
         """
         observable = attrs["query"].strip()
-        attrs["query"] = observable
 
         # A valid domain must match the domain regex AND contain at least one alphabetic character
         is_domain = bool(re.match(REGEX_DOMAIN, observable)) and any(c.isalpha() for c in observable)
 
-        if not is_ip_address(observable) and not is_domain:
-            raise serializers.ValidationError("Observable is not a valid IP address or domain")
-
         if is_ip_address(observable):
             attrs["query"] = normalize_ip(observable)
+        elif is_domain:
+            attrs["query"] = observable.lower()
+        else:
+            raise serializers.ValidationError("Observable is not a valid IP address or domain")
         return attrs
 
 

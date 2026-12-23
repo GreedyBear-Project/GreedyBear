@@ -544,7 +544,7 @@ class TestPayloadExtractionJob(CustomTestCase):
     @patch("greedybear.cronjobs.payload_extraction.PayloadExtractionJob._quarantine_usage_bytes")
     @patch("greedybear.cronjobs.payload_extraction.HttpClient")
     def test_handles_download_failure(self, mock_http_class, mock_usage):
-        """Job should handle download errors for individual payloads gracefully."""
+        """Job should store a metadata-only row when a payload download fails."""
         mock_client = MagicMock()
         mock_http_class.return_value.__enter__ = Mock(return_value=mock_client)
         mock_http_class.return_value.__exit__ = Mock(return_value=False)
@@ -563,8 +563,81 @@ class TestPayloadExtractionJob(CustomTestCase):
 
         self.job.run()
 
-        # Download failed, so no payload record should exist.
-        self.assertEqual(HoneypotPayload.objects.count(), 0)
+        # Download failed, so the payload is preserved as metadata-only with its locator.
+        self.assertEqual(HoneypotPayload.objects.count(), 1)
+        payload = HoneypotPayload.objects.get(sha256="a" * 64)
+        self.assertFalse(payload.payload_file)
+        self.assertEqual(self._locator("a" * 64), "cowrie/aaa")
+
+    @override_settings(
+        TPOT_PAYLOAD_SERVERS=[],
+        TPOT_PAYLOAD_SERVER_URL="http://payload-server:8000",
+        TPOT_PAYLOAD_SERVER_API_KEY="",
+        MAX_QUARANTINE_SIZE_GB=5,
+    )
+    @patch("greedybear.cronjobs.payload_extraction.PayloadExtractionJob._quarantine_usage_bytes")
+    @patch("greedybear.cronjobs.payload_extraction.HttpClient")
+    def test_timeout_stops_downloads_and_stores_remaining_as_metadata_only(self, mock_http_class, mock_usage):
+        """A Timeout stops further downloads from that source and saves the rest as metadata-only."""
+        mock_client = MagicMock()
+        mock_http_class.return_value.__enter__ = Mock(return_value=mock_client)
+        mock_http_class.return_value.__exit__ = Mock(return_value=False)
+
+        mock_metadata_resp = Mock()
+        mock_metadata_resp.json.return_value = [
+            {"sha256": "a" * 64, "locator": "cowrie/aaa"},
+            {"sha256": "b" * 64, "locator": "cowrie/bbb"},
+            {"sha256": "c" * 64, "locator": "cowrie/ccc"},
+        ]
+        mock_client.get.side_effect = [
+            mock_metadata_resp,
+            requests.Timeout("download timed out"),
+        ]
+        mock_usage.return_value = 0
+
+        with self.assertLogs(self.job.log, level="INFO") as logs:
+            self.job.run()
+
+        # Only 1 metadata fetch + 1 failed download attempt (remaining 2 are not downloaded).
+        self.assertEqual(mock_client.get.call_count, 2)
+        self.assertEqual(HoneypotPayload.objects.count(), 3)
+        self.assertTrue(all(not p.payload_file for p in HoneypotPayload.objects.all()))
+        self.assertTrue(any("0 downloaded, 0 skipped/failed, 3 stored as metadata only" in msg for msg in logs.output))
+
+    @override_settings(
+        TPOT_PAYLOAD_SERVERS=[],
+        TPOT_PAYLOAD_SERVER_URL="http://payload-server:8000",
+        TPOT_PAYLOAD_SERVER_API_KEY="",
+        MAX_QUARANTINE_SIZE_GB=5,
+    )
+    @patch("greedybear.cronjobs.payload_extraction.PayloadExtractionJob._quarantine_usage_bytes")
+    @patch("greedybear.cronjobs.payload_extraction.HttpClient")
+    def test_http_4xx_stores_metadata_only_and_continues_batch(self, mock_http_class, mock_usage):
+        """A 4xx download error stores that payload as metadata-only without stopping the batch."""
+        mock_client = MagicMock()
+        mock_http_class.return_value.__enter__ = Mock(return_value=mock_client)
+        mock_http_class.return_value.__exit__ = Mock(return_value=False)
+
+        mock_metadata_resp = Mock()
+        mock_metadata_resp.json.return_value = [
+            {"sha256": "a" * 64, "locator": "cowrie/aaa"},
+            {"sha256": "b" * 64, "locator": "cowrie/bbb"},
+        ]
+        mock_download_resp = Mock(content=b"payload-b")
+        mock_client.get.side_effect = [
+            mock_metadata_resp,
+            requests.HTTPError("404 Client Error: Not Found"),
+            mock_download_resp,
+        ]
+        mock_usage.return_value = 0
+
+        with self.assertLogs(self.job.log, level="INFO") as logs:
+            self.job.run()
+
+        self.assertEqual(mock_client.get.call_count, 3)
+        self.assertFalse(HoneypotPayload.objects.get(sha256="a" * 64).payload_file)
+        self.assertTrue(HoneypotPayload.objects.get(sha256="b" * 64).payload_file)
+        self.assertTrue(any("1 downloaded, 0 skipped/failed, 1 stored as metadata only" in msg for msg in logs.output))
 
     @override_settings(QUARANTINE_DIR="/tmp/test_quarantine_nonexistent_path")
     def test_quarantine_usage_returns_zero_for_missing_dir(self):
@@ -830,6 +903,8 @@ class FakePayloadServer:
         self.recent_error = None
         # Returned by /recent instead of the listing, to simulate a malformed response.
         self.recent_body = None
+        # Raised by /download instead of serving the file, to simulate download errors.
+        self.download_error = None
         self.recent_params = []
         self.downloads = []
 
@@ -860,6 +935,8 @@ class FakePayloadServer:
             return response
         locator = path.removeprefix("/api/v1/payloads/download/")
         self.downloads.append(locator)
+        if self.download_error is not None:
+            raise self.download_error
         response.content = self.files[locator]
         return response
 
@@ -1310,6 +1387,25 @@ class TestMultiSourcePayloadExtraction(CustomTestCase):
         # The shared binary is stored from A, which comes first, so B only adds its own one.
         self.assertEqual(self._payload_runs(SERVER_A)[-1].ioc_count, 2)
         self.assertEqual(self._payload_runs(SERVER_B)[-1].ioc_count, 1)
+
+    @patch("greedybear.cronjobs.payload_extraction.datetime")
+    def test_download_timeout_on_source_a_keeps_observation_and_source_b_upgrades_shared(self, mock_datetime):
+        mock_datetime.now.return_value = datetime(2026, 1, 1, 8, 5)
+        self.server_a.download_error = requests.Timeout("timed out")
+
+        self._run()
+
+        # Sensor A stopped downloading after the first timeout, but recorded both payloads as metadata-only.
+        self.assertEqual(len(self.server_a.downloads), 1)
+        self.assertEqual(self._payload_runs(SERVER_A)[-1].ioc_count, 2)
+        # Sensor B downloaded both its own payload and the shared payload (upgrading A's stub).
+        self.assertEqual(self._payload_runs(SERVER_B)[-1].ioc_count, 2)
+        self.assertEqual(HoneypotPayload.objects.count(), 3)
+        self.assertFalse(HoneypotPayload.objects.get(sha256=sha256_of(ONLY_A)).payload_file)
+        self.assertEqual(self._sensors(ONLY_A), [SENSOR_A])
+        self.assertEqual(self._locator(ONLY_A, SENSOR_A), "cowrie/downloads/only-a")
+        self.assertTrue(HoneypotPayload.objects.get(sha256=sha256_of(SHARED)).payload_file)
+        self.assertEqual(self._sensors(SHARED), [SENSOR_A, SENSOR_B])
 
     def test_existing_sensor_is_reused(self):
         sensor = Sensor.objects.create(address=SENSOR_A, label="tpot-a")

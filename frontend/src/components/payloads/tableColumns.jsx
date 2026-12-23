@@ -74,15 +74,28 @@ const payloadsTableColumns = (canDownload) => [
           id: "download",
           disableSortBy: true,
           maxWidth: 110,
-          Cell: ({ row }) => (
-            <Button
-              color="primary"
-              size="sm"
-              href={`${PAYLOADS_BASE_URI}/${encodeURIComponent(row.original.sha256 || "")}/download`}
-            >
-              Download
-            </Button>
-          ),
+          Cell: ({ row }) => {
+            const { has_file: hasFile, sha256 } = row.original;
+            return hasFile && sha256 ? (
+              <Button
+                color="primary"
+                size="sm"
+                href={`${PAYLOADS_BASE_URI}/${encodeURIComponent(sha256)}/download`}
+              >
+                Download
+              </Button>
+            ) : (
+              <Button
+                color="secondary"
+                size="sm"
+                outline
+                disabled
+                title="File is not available for download"
+              >
+                Unavailable
+              </Button>
+            );
+          },
         },
       ]
     : []),

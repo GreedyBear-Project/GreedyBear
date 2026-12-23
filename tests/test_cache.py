@@ -8,8 +8,8 @@ from rest_framework.request import Request
 from rest_framework.test import APIClient, APIRequestFactory
 
 from api.views.feeds import AdvancedFeedView
-from greedybear.cache import Cache, build_versioned_key, invalidate_ioc_cache
-from greedybear.consts import API_CACHE_ALIAS, IOC_DATA_VERSION_KEY
+from greedybear.cache import Cache, build_versioned_key, invalidate_ioc_cache, invalidate_trending_cache
+from greedybear.consts import API_CACHE_ALIAS, IOC_DATA_VERSION_KEY, TRENDING_FEEDS_DATA_VERSION_KEY
 from greedybear.cronjobs.enrichment.base_enrichment import BaseEnrichmentJob
 from greedybear.cronjobs.repositories.tag import TagRepository
 from greedybear.models import IOC, IocType, Tag
@@ -112,6 +112,13 @@ class TestCache(CustomTestCase):
         before = self.cache.get_data_version(IOC_DATA_VERSION_KEY)
         invalidate_ioc_cache()
         self.assertEqual(self.cache.get_data_version(IOC_DATA_VERSION_KEY), before + 1)
+
+    def test_invalidate_trending_cache_bumps_only_trending_version(self):
+        ioc_before = self.cache.get_data_version(IOC_DATA_VERSION_KEY)
+        trending_before = self.cache.get_data_version(TRENDING_FEEDS_DATA_VERSION_KEY)
+        invalidate_trending_cache()
+        self.assertEqual(self.cache.get_data_version(TRENDING_FEEDS_DATA_VERSION_KEY), trending_before + 1)
+        self.assertEqual(self.cache.get_data_version(IOC_DATA_VERSION_KEY), ioc_before)
 
 
 @override_settings(CACHES=TEST_CACHES)
@@ -245,6 +252,68 @@ class CacheKeyMediaTypeTest(CustomTestCase):
 
     def test_unnegotiated_request_still_gets_a_key(self):
         self.assertIsNotNone(self._cache_key())
+
+
+@override_settings(CACHES=TEST_CACHES, ALLOWED_HOSTS=["*"])
+class CacheKeyOriginTest(CustomTestCase):
+    """The request origin (scheme and host) has to reach the key material."""
+
+    def _cache_key(self, host: str = "greedybear.example", secure: bool = False) -> str | None:
+        """Build the cache key a feed view would use for a request to the given origin."""
+        view = AdvancedFeedView()
+        view.request = Request(APIRequestFactory().get("/api/feeds/advanced/", HTTP_HOST=host, secure=secure))
+        return view.cache_key
+
+    def test_different_hosts_yield_different_keys(self):
+        self.assertNotEqual(self._cache_key(host="greedybear.example"), self._cache_key(host="attacker.example"))
+
+    def test_different_schemes_yield_different_keys(self):
+        self.assertNotEqual(self._cache_key(secure=False), self._cache_key(secure=True))
+
+    def test_same_origin_yields_the_same_key(self):
+        self.assertEqual(self._cache_key(), self._cache_key())
+
+
+@override_settings(CACHES=TEST_CACHES, ALLOWED_HOSTS=["*"])
+class FeedsCacheHostPoisoningTest(CustomTestCase):
+    """A request with a forged Host header must not poison the cached STIX feed
+    that later clients of the same URL receive."""
+
+    URL = "/api/feeds/all/all/recent.stix21"
+    ATTACKER_HOST = "attacker.example"
+
+    def setUp(self):
+        super().setUp()
+        caches[API_CACHE_ALIAS].clear()
+
+    def _reference_urls(self, response) -> list[str]:
+        """Collect the external reference URLs of every indicator in a STIX bundle."""
+        return [ref["url"] for obj in response.json()["objects"] if obj.get("type") == "indicator" for ref in obj.get("external_references", [])]
+
+    def test_forged_host_does_not_reach_later_clients(self):
+        poisoned = self.client.get(self.URL, HTTP_HOST=self.ATTACKER_HOST)
+        self.assertEqual(poisoned.status_code, 200)
+        self.assertTrue(any(self.ATTACKER_HOST in url for url in self._reference_urls(poisoned)))
+
+        response = self.client.get(self.URL)
+        self.assertEqual(response.status_code, 200)
+        urls = self._reference_urls(response)
+        self.assertTrue(urls)
+        for url in urls:
+            with self.subTest(url=url):
+                self.assertNotIn(self.ATTACKER_HOST, url)
+                self.assertTrue(url.startswith("http://testserver/"))
+
+    def test_same_host_is_still_served_from_cache(self):
+        first = self.client.get(self.URL)
+        self.assertEqual(first.status_code, 200)
+
+        with patch.object(Cache, "set") as mocked_set:
+            second = self.client.get(self.URL)
+
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(second.content, first.content)
+        mocked_set.assert_not_called()
 
 
 @override_settings(CACHES=TEST_CACHES)

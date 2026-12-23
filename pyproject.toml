@@ -1,6 +1,6 @@
 [project]
 name = "greedybear"
-version = "3.6.4"
+version = "3.6.5"
 description = "Threat intelligence platform that extracts attack data from a T-Pot or a cluster of them and generates actionable live feeds."
 readme = "README.md"
 license = "MIT"
@@ -163,6 +163,10 @@ known-first-party = [
     "configuration",
     "greedybear",
 ]
+
+# Exclude auto-generated migration files from type checking 
+[tool.ty.src]
+exclude = ["**/migrations/*"]
 
 # Ignore some ty rules in tests/ directory because
 # - DRF's `response.data` is invisible (unresolved-attribute, not-subscriptable),

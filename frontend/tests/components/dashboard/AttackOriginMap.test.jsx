@@ -151,7 +151,7 @@ describe("AttackOriginMap", () => {
 
   describe("tooltip", () => {
     const TOOLTIP_SIZE = { width: 100, height: 40 };
-    let rectSpy;
+    const VIEWPORT = { width: 1000, height: 700 };
 
     const hoverChina = async (clientX, clientY) => {
       axios.get.mockResolvedValue({ data: COUNTRIES_DATA });
@@ -168,13 +168,16 @@ describe("AttackOriginMap", () => {
 
     beforeEach(() => {
       // jsdom does no layout, so give the tooltip a size to flip against
-      rectSpy = vi
-        .spyOn(Element.prototype, "getBoundingClientRect")
-        .mockReturnValue(TOOLTIP_SIZE);
+      vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(
+        TOOLTIP_SIZE,
+      );
+      const root = document.documentElement;
+      vi.spyOn(root, "clientWidth", "get").mockReturnValue(VIEWPORT.width);
+      vi.spyOn(root, "clientHeight", "get").mockReturnValue(VIEWPORT.height);
     });
 
     afterEach(() => {
-      rectSpy.mockRestore();
+      vi.restoreAllMocks();
     });
 
     test("is rendered in document.body, outside the widget", async () => {
@@ -194,10 +197,10 @@ describe("AttackOriginMap", () => {
     });
 
     test("flips above and to the left near the bottom-right viewport edge", async () => {
-      await hoverChina(window.innerWidth - 10, window.innerHeight - 10);
+      await hoverChina(VIEWPORT.width - 10, VIEWPORT.height - 10);
       const tooltip = screen.getByTestId("map-tooltip");
-      expect(tooltip.style.left).toBe(`${window.innerWidth - 10 - 14 - 100}px`);
-      expect(tooltip.style.top).toBe(`${window.innerHeight - 10 - 14 - 40}px`);
+      expect(tooltip.style.left).toBe(`${VIEWPORT.width - 10 - 14 - 100}px`);
+      expect(tooltip.style.top).toBe(`${VIEWPORT.height - 10 - 14 - 40}px`);
     });
 
     test("follows the cursor and hides on mouse leave", async () => {

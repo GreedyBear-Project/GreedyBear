@@ -9,10 +9,11 @@ from certego_saas.models import User
 from certego_saas.settings import certego_apps_settings
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.db import DatabaseError, transaction
+from django.db import transaction
 from django.db.models import Q
 from durin.models import AuthToken
 from rest_email_auth import models as rest_email_auth_models
+from rest_email_auth import signals
 from rest_framework import serializers as rfs
 from rest_framework.authtoken.serializers import AuthTokenSerializer
 from slack_sdk.errors import SlackApiError
@@ -85,16 +86,29 @@ class RegistrationSerializer(rest_email_auth.serializers.RegistrationSerializer)
     def create(self, validated_data):
         validated_data.pop("profile", None)
         validated_data["is_active"] = False
-        user = None
-        try:
-            user = super().create(validated_data)
+        email = validated_data.pop("email")
+        password = validated_data.pop("password")
 
-            # save profile object only if user object was actually saved
-            if getattr(user, "pk", None):
-                self._profile_serializer.save(user=user)
-                user.refresh_from_db()
-        except DatabaseError:
-            transaction.rollback()
+        user = User(**validated_data)
+        user.set_password(password)
+        user.email = email
+
+        existing = rest_email_auth_models.EmailAddress.objects.filter(email=email).first()
+        if existing:
+            # do not leak registered emails: no new user, only a notification
+            existing.send_duplicate_notification()
+            return user
+
+        with transaction.atomic():
+            user.save()
+            email_instance = rest_email_auth_models.EmailAddress.objects.create(email=email, is_primary=True, user=user)
+            self._profile_serializer.save(user=user)
+            confirmation = rest_email_auth_models.EmailConfirmation.objects.create(email=email_instance)
+            # send the verification email only if the whole registration was committed
+            transaction.on_commit(confirmation.send)
+
+        user.refresh_from_db()
+        signals.user_registered.send(sender=self.__class__, user=user)
         return user
 
 
@@ -173,17 +187,24 @@ class LoginSerializer(AuthTokenSerializer):
                 user = User.objects.get(Q(username=login_value) | Q(email__iexact=login_value))
             except User.DoesNotExist:
                 # we do not want to leak info
-                # so just raise the original exception without context
+                # so just raise the original exception without context.
+                # Hash a password anyway, so this takes as long as the case below.
+                User().set_password(attrs.get("password") or "")
                 raise exc from None
             else:
-                # custom error messages
+                # The status messages are only shown once the right password is given,
+                # otherwise anyone could probe which accounts exist and what state they are in.
+                # The password is checked for every existing account, active or not,
+                # so the time taken does not give the account state away either.
+                password_is_right = user.check_password(attrs.get("password") or "")
                 if not user.is_active:
-                    if user.is_email_verified is False:
-                        exc.detail = "Your account is pending email verification."  # ty: ignore[invalid-assignment]
-                    elif user.approved is None:
-                        exc.detail = "Your account is pending activation by our team."  # ty: ignore[invalid-assignment]
-                    elif user.approved is False:
-                        exc.detail = "Your account was declined."  # ty: ignore[invalid-assignment]
+                    if password_is_right:
+                        if user.is_email_verified is False:
+                            exc.detail = "Your account is pending email verification."  # ty: ignore[invalid-assignment]
+                        elif user.approved is None:
+                            exc.detail = "Your account is pending activation by our team."  # ty: ignore[invalid-assignment]
+                        elif user.approved is False:
+                            exc.detail = "Your account was declined."  # ty: ignore[invalid-assignment]
                     logger.info(f"User {user} is not active. Error message: {exc.detail}")
             raise exc from None
 

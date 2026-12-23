@@ -58,6 +58,12 @@ PROTOCOL_FIELD_MAP = {
     "suricata": ("app_proto",),
 }
 
+# Hits are not searchable in Elasticsearch right away: they pass through Logstash
+# first, and T-Pot refreshes its indices every 5 seconds. The extraction window
+# ends this many seconds before the interval boundary, so late hits are still
+# extracted by the next run instead of being skipped.
+EXTRACTION_DELAY_SECONDS = 30
+
 
 # Mass scanner service domains for reverse DNS filtering.
 # If a PTR record ends with one of these, the IP is classified as a mass scanner.
