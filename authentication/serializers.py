@@ -10,10 +10,11 @@ from certego_saas.settings import certego_apps_settings
 from django.conf import settings
 from django.contrib.auth import password_validation
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.db import DatabaseError, transaction
+from django.db import transaction
 from django.db.models import Q
 from durin.models import AuthToken
 from rest_email_auth import models as rest_email_auth_models
+from rest_email_auth import signals
 from rest_framework import serializers as rfs
 from rest_framework.authtoken.serializers import AuthTokenSerializer
 from slack_sdk.errors import SlackApiError
@@ -100,16 +101,29 @@ class RegistrationSerializer(rest_email_auth.serializers.RegistrationSerializer)
     def create(self, validated_data):
         validated_data.pop("profile", None)
         validated_data["is_active"] = False
-        user = None
-        try:
-            user = super().create(validated_data)
+        email = validated_data.pop("email")
+        password = validated_data.pop("password")
 
-            # save profile object only if user object was actually saved
-            if getattr(user, "pk", None):
-                self._profile_serializer.save(user=user)
-                user.refresh_from_db()
-        except DatabaseError:
-            transaction.rollback()
+        user = User(**validated_data)
+        user.set_password(password)
+        user.email = email
+
+        existing = rest_email_auth_models.EmailAddress.objects.filter(email=email).first()
+        if existing:
+            # do not leak registered emails: no new user, only a notification
+            existing.send_duplicate_notification()
+            return user
+
+        with transaction.atomic():
+            user.save()
+            email_instance = rest_email_auth_models.EmailAddress.objects.create(email=email, is_primary=True, user=user)
+            self._profile_serializer.save(user=user)
+            confirmation = rest_email_auth_models.EmailConfirmation.objects.create(email=email_instance)
+            # send the verification email only if the whole registration was committed
+            transaction.on_commit(confirmation.send)
+
+        user.refresh_from_db()
+        signals.user_registered.send(sender=self.__class__, user=user)
         return user
 
 
