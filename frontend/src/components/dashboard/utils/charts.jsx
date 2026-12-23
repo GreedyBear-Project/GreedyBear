@@ -37,18 +37,21 @@ const TOOLTIP_STYLE = {
   borderRadius: 5,
 };
 
-/**
- * Returns a consistent HSLA color derived from a feed type name,
- * so colors stay stable across reloads and list order changes.
- */
-export function getFeedTypeColor(name) {
-  let hash = 0;
-  for (let i = 0; i < name.length; i++) {
-    hash = (hash * 31 + name.charCodeAt(i)) >>> 0;
-  }
-  const hue = Math.floor((hash * 137.508) % 360);
-  return `hsla(${hue},70%,70%,0.8)`;
+const FEED_TYPE_PALETTE_SIZE = 64;
+const GOLDEN_ANGLE = 137.508;
+const LIGHTNESS_LEVELS = [70, 55, 80];
+
+// Generate a fixed palette of dissimilar colors using golden-angle hue spacing
+// and alternating lightness levels so neighboring entries stay distinguishable.
+export function generateFeedTypeColors(count = FEED_TYPE_PALETTE_SIZE) {
+  return Array.from({ length: count }, (_, i) => {
+    const hue = Math.round(i * GOLDEN_ANGLE) % 360;
+    const lightness = LIGHTNESS_LEVELS[i % LIGHTNESS_LEVELS.length];
+    return `hsla(${hue},70%,${lightness}%,0.8)`;
+  });
 }
+
+export const FEED_TYPE_COLORS = generateFeedTypeColors();
 
 /**
  * Shared chart skeleton: handles loading / empty / error states and renders a
@@ -204,13 +207,13 @@ export const FeedsTypesChart = React.memo(() => {
     // Honeypot names live under counts so a name such as "date" cannot
     // overwrite the top-level time-bucket value used by the chart.
     const feedsTypes = Object.keys(data[0].counts ?? {}).sort();
-    return feedsTypes.map((dKey) => (
+    return feedsTypes.map((dKey, i) => (
       <Bar
         stackId="feedtype"
         key={dKey}
         dataKey={(row) => row.counts?.[dKey] ?? 0}
         name={dKey}
-        fill={getFeedTypeColor(dKey)}
+        fill={FEED_TYPE_COLORS[i % FEED_TYPE_COLORS.length]}
       />
     ));
   }, [data]);
