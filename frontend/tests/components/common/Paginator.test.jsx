@@ -53,7 +53,7 @@ describe("Paginator", () => {
     expect(screen.queryByText("...")).not.toBeInTheDocument();
   });
 
-  test("reveals contiguous pages without skipping when expanding multiple times", async () => {
+  test("reveals pages without skipping on first expand and slides a bounded window on subsequent clicks", async () => {
     const user = userEvent.setup();
     render(
       <Paginator
@@ -88,22 +88,63 @@ describe("Paginator", () => {
     expect(screen.getByTitle("load more")).toBeInTheDocument();
 
     await clickLoadMore();
-    for (let pageNum = 1; pageNum <= 15; pageNum += 1) {
+    [1, 2, 3, 4, 5, 11, 12, 13, 14, 15].forEach((pageNum) => {
       expect(
         screen.getByRole("button", { name: String(pageNum) }),
       ).toBeInTheDocument();
-    }
-    expect(
-      screen.queryByRole("button", { name: "16" }),
-    ).not.toBeInTheDocument();
+    });
+    [6, 7, 8, 9, 10, 16].forEach((pageNum) => {
+      expect(
+        screen.queryByRole("button", { name: String(pageNum) }),
+      ).not.toBeInTheDocument();
+    });
+    expect(screen.getAllByText("...")).toHaveLength(2);
+    expect(screen.getByTitle("load more")).toBeInTheDocument();
 
     await clickLoadMore();
-    for (let pageNum = 1; pageNum <= 20; pageNum += 1) {
+    [1, 2, 3, 4, 5, 16, 17, 18, 19, 20].forEach((pageNum) => {
       expect(
         screen.getByRole("button", { name: String(pageNum) }),
       ).toBeInTheDocument();
-    }
+    });
+    [11, 12, 13, 14, 15].forEach((pageNum) => {
+      expect(
+        screen.queryByRole("button", { name: String(pageNum) }),
+      ).not.toBeInTheDocument();
+    });
     expect(screen.queryByTitle("load more")).not.toBeInTheDocument();
+    expect(screen.getByText("...")).toBeInTheDocument();
+  });
+
+  test("keeps rendered page count bounded on very large page sets", async () => {
+    const user = userEvent.setup();
+    render(
+      <Paginator
+        pageOptions={makePages(100)}
+        pageIndex={0}
+        onPaginate={vi.fn()}
+      />,
+    );
+
+    const clickLoadMore = async () => {
+      const loadMoreItem = screen.getByTitle("load more");
+      const target = loadMoreItem.querySelector("button, a") || loadMoreItem;
+      await user.click(target);
+    };
+
+    for (let step = 0; step < 5; step += 1) {
+      await clickLoadMore();
+    }
+
+    [1, 2, 3, 4, 5, 26, 27, 28, 29, 30].forEach((pageNum) => {
+      expect(
+        screen.getByRole("button", { name: String(pageNum) }),
+      ).toBeInTheDocument();
+    });
+    expect(
+      screen.queryByRole("button", { name: "25" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTitle("load more")).toBeInTheDocument();
   });
 
   test("calls onPaginate with zero-based page index when clicking a page, first, or last", async () => {
