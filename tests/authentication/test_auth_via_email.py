@@ -34,7 +34,7 @@ class TestUserAuth(CustomOAuthTestCase):
             "username": "testregisteruser",
             "first_name": "testregisteruser",
             "last_name": "testregisteruser",
-            "password": "testregisteruser",
+            "password": "averystrongpassword",
             "profile": {
                 "company_name": "companytest",
                 "company_role": "greedybear test",

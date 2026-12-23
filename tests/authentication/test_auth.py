@@ -6,7 +6,7 @@ from django.core.cache import cache
 from django.db import DatabaseError
 from django.test import tag
 from durin.models import AuthToken, Client
-from rest_email_auth.models import EmailConfirmation, PasswordResetToken
+from rest_email_auth.models import EmailAddress, EmailConfirmation, PasswordResetToken
 from rest_framework.reverse import reverse
 from rest_framework.test import APIClient
 
@@ -35,7 +35,7 @@ class TestUserAuth(CustomOAuthTestCase):
             "username": "testregisteruser",
             "first_name": "testregisteruser",
             "last_name": "testregisteruser",
-            "password": "testregisteruser",
+            "password": "averystrongpassword",
             "profile": {
                 "company_name": "companytest",
                 "company_role": "greedybear test",
@@ -332,9 +332,10 @@ class TestUserAuth(CustomOAuthTestCase):
             "first_name": "blahblah",
             "last_name": "blahblah",
             "password": "greedybear",
+            "profile": self.testregisteruser["profile"],
         }
 
-        response = self.client.post(register_uri, body)
+        response = self.client.post(register_uri, body, format="json")
         content = response.json()
 
         # response assertions
@@ -358,6 +359,7 @@ class TestUserAuth(CustomOAuthTestCase):
             "first_name": "blahblah",
             "last_name": "blahblah",
             "password": "Greedy Bear Password 123",
+            "profile": self.testregisteruser["profile"],
         }
 
         response = self.client.post(register_uri, body, format="json")
@@ -627,3 +629,83 @@ class AdminSessionTestCase(CustomOAuthTestCase):
         self.assertEqual(other.get(self.admin_uri).status_code, 302)
         self.assertEqual(current.get(self.admin_uri).status_code, 200)
         self.assertEqual(AuthToken.objects.filter(user=self.user).count(), 1)
+
+
+@tag("api", "user")
+class PasswordPolicyTestCase(CustomOAuthTestCase):
+    """Password reset and password change must enforce the same policy as registration."""
+
+    def setUp(self):
+        email, _ = EmailAddress.objects.get_or_create(user=self.user, email="john.doe@example.com", defaults={"is_verified": True})
+        self.reset_token = PasswordResetToken.objects.create(email=email)
+
+    def tearDown(self):
+        self.client.force_authenticate(user=None)
+        PasswordResetToken.objects.all().delete()
+        # restore original password for other tests
+        self.user.set_password(self.creds["password"])
+        self.user.save()
+
+    def _reset(self, password):
+        return self.client.post(reset_pwd_uri, {"key": str(self.reset_token.key), "password": password})
+
+    def _change(self, password):
+        self.client.force_authenticate(user=self.user)
+        return self.client.post(change_password_uri, {"old_password": self.creds["password"], "new_password": password})
+
+    def _assert_rejected(self, response, field):
+        body = response.json()
+        self.assertEqual(response.status_code, 400, msg=body)
+        # the change-password view wraps field errors in "errors", the reset view does not
+        self.assertIn(field, body.get("errors", body))
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password(self.creds["password"]))
+
+    def test_register_rejects_password_similar_to_user(self):
+        body = {
+            "email": "new.user@example.com",
+            "username": "new.user",
+            "first_name": "new",
+            "last_name": "user",
+            "password": "new.user12345",
+            "profile": {"company_name": "companytest", "company_role": "greedybear test", "discover_from": "other"},
+        }
+        response = self.client.post(register_uri, body, format="json")
+        self.assertEqual(response.status_code, 400, msg=response.json())
+        self.assertIn("password", response.json().get("errors", response.json()))
+        self.assertFalse(User.objects.filter(username="new.user").exists())
+
+    def test_register_checks_similarity_against_validated_username(self):
+        # DRF trims the username to "new.user": the raw padded value would let the password through
+        body = {
+            "email": "someone@example.com",
+            "username": "  new.user  ",
+            "first_name": "Alice",
+            "last_name": "Smith",
+            "password": "new.user12345",
+            "profile": {"company_name": "companytest", "company_role": "greedybear test", "discover_from": "other"},
+        }
+        response = self.client.post(register_uri, body, format="json")
+        self.assertEqual(response.status_code, 400, msg=response.json())
+        self.assertIn("password", response.json().get("errors", response.json()))
+        self.assertFalse(User.objects.filter(username="new.user").exists())
+
+    def test_reset_rejects_password_shorter_than_12_characters(self):
+        # passes Django's 8-character minimum but not REGEX_PASSWORD
+        self._assert_rejected(self._reset("abcdefghij1"), "password")
+
+    def test_reset_rejects_password_similar_to_user(self):
+        self._assert_rejected(self._reset("john.doe12345"), "password")
+
+    def test_reset_accepts_valid_password(self):
+        response = self._reset("new_password_for_test_1234")
+        self.assertEqual(response.status_code, 200, msg=response.json())
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password("new_password_for_test_1234"))
+
+    def test_change_rejects_common_password(self):
+        # passes REGEX_PASSWORD but is in Django's common password list
+        self._assert_rejected(self._change("123456qwerty"), "new_password")
+
+    def test_change_rejects_password_similar_to_user(self):
+        self._assert_rejected(self._change("john.doe12345"), "new_password")

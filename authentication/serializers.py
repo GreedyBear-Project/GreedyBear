@@ -8,7 +8,8 @@ from certego_saas.ext.upload import Slack
 from certego_saas.models import User
 from certego_saas.settings import certego_apps_settings
 from django.conf import settings
-from django.core.exceptions import ValidationError
+from django.contrib.auth import password_validation
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from django.db.models import Q
 from durin.models import AuthToken
@@ -24,6 +25,7 @@ from .models import UserProfile
 
 logger = logging.getLogger(__name__)
 
+
 __all__ = [
     "ChangePasswordSerializer",
     "EmailVerificationSerializer",
@@ -31,6 +33,23 @@ __all__ = [
     "RegistrationSerializer",
     "UserProfileSerializer",
 ]
+
+
+def validate_password_policy(password, user=None):
+    """
+    Apply GreedyBear's password policy, shared by registration, password reset and password change.
+
+    The password must match REGEX_PASSWORD (12+ characters, an ASCII letter, no whitespace)
+    and pass Django's AUTH_PASSWORD_VALIDATORS. Pass the user, if known, so Django can also
+    reject passwords too similar to the user's attributes.
+    """
+    if not re.match(REGEX_PASSWORD, password):
+        raise rfs.ValidationError("Invalid password")
+    try:
+        password_validation.validate_password(password, user)
+    except DjangoValidationError as exc:
+        raise rfs.ValidationError(exc.messages) from exc
+    return password
 
 
 class UserProfileSerializer(rfs.ModelSerializer):
@@ -77,11 +96,19 @@ class RegistrationSerializer(rest_email_auth.serializers.RegistrationSerializer)
         return profile
 
     def validate_password(self, password):
-        super().validate_password(password)
+        # The full check needs the other validated fields: see validate().
+        return password
 
-        if re.match(REGEX_PASSWORD, password):
-            return password
-        raise ValidationError("Invalid password")
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        # The user does not exist yet: build an unsaved one from the validated details,
+        # the same values create() saves, so the password is also checked for similarity to them.
+        user = User(**{field: attrs.get(field) for field in ("username", "email", "first_name", "last_name")})
+        try:
+            validate_password_policy(attrs["password"], user)
+        except rfs.ValidationError as exc:
+            raise rfs.ValidationError({"password": exc.detail}) from exc
+        return attrs
 
     def create(self, validated_data):
         validated_data.pop("profile", None)
@@ -157,6 +184,18 @@ class EmailVerificationSerializer(rest_email_auth.serializers.EmailVerificationS
 
 
 class GreedyBearPasswordResetSerializer(rest_email_auth.serializers.PasswordResetSerializer):
+    def validate_password(self, password):
+        return password
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        user = rest_email_auth_models.PasswordResetToken.objects.select_related("email__user").get(key=attrs["key"]).email.user
+        try:
+            validate_password_policy(attrs["password"], user)
+        except rfs.ValidationError as exc:
+            raise rfs.ValidationError({"password": exc.detail}) from exc
+        return attrs
+
     def save(self):
         with transaction.atomic():
             token = rest_email_auth_models.PasswordResetToken.objects.select_related("email__user").get(key=self.validated_data["key"])
@@ -223,9 +262,11 @@ class ChangePasswordSerializer(rfs.Serializer):
         return value
 
     def validate_new_password(self, value):
-        if not re.match(REGEX_PASSWORD, value):
-            request = self.context.get("request")
-            if request and hasattr(request, "user"):
-                logger.info(f"'{request.user.username}' has inputted invalid new password.")
-            raise rfs.ValidationError("Invalid new password.")
-        return value
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        try:
+            return validate_password_policy(value, user)
+        except rfs.ValidationError:
+            if user is not None:
+                logger.info(f"'{user.username}' has inputted invalid new password.")
+            raise
