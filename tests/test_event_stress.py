@@ -8,6 +8,7 @@ from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient
 
+from greedybear.cronjobs.extraction.hit import Hit
 from greedybear.cronjobs.repositories import PayloadRepository
 from greedybear.models import (
     IOC,
@@ -605,7 +606,7 @@ class TestProcessCommandsStress(CustomTestCase):
     """
 
     def _hit(self, cmd):
-        return {"_command": cmd}
+        return Hit({"_command": cmd})
 
     def _hash(self, cmds):
         return hashlib.sha256("\n".join(cmds).encode()).hexdigest()

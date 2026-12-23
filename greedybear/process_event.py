@@ -138,12 +138,18 @@ def _process_commands(ip_hits: list[Hit]) -> None:
     # while keeping the first occurrence in sequence.
     seen: set[str] = set()
     unique_commands: list[str] = []
+    observed_times: list[datetime] = []
     for hit in ip_hits:
         cmd = hit.get("_command")
         if not cmd:
             continue
 
         cmd = cmd.strip()
+
+        if cmd:
+            observed_at = hit.get_time("@timestamp")
+            if observed_at is not None:
+                observed_times.append(observed_at)
 
         if cmd and cmd not in seen:
             seen.add(cmd)
@@ -152,17 +158,25 @@ def _process_commands(ip_hits: list[Hit]) -> None:
     if not unique_commands:
         return
 
+    first_seen_at = min(observed_times) if observed_times else timezone.now()
+    last_seen_at = max(observed_times) if observed_times else first_seen_at
+
     # CommandSequence.commands_hash is a unique constraint. The hash
     # is the deduplication key, same commands = same hash = same row.
     commands_hash = hash_command_sequence(unique_commands)
-    _, created = CommandSequence.objects.get_or_create(
+    cmd_seq, created = CommandSequence.objects.get_or_create(
         commands_hash=commands_hash,
         defaults={
             "commands": unique_commands,
-            "first_seen": timezone.now(),
-            "last_seen": timezone.now(),
+            "first_seen": first_seen_at,
+            "last_seen": last_seen_at,
         },
     )
+    if not created:
+        CommandSequence.objects.filter(
+            pk=cmd_seq.pk,
+            last_seen__lt=last_seen_at,
+        ).update(last_seen=last_seen_at)
     # the link goes through CowrieSession, which needs a valid hex
     # session_id. RawEvent.session_id is free text (may be empty or
     # non-hex). our discussion https://github.com/GreedyBear-Project/GreedyBear/discussions/1348
