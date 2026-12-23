@@ -143,6 +143,12 @@ describe("Email", () => {
     expect(EmailValidator("test@test.studio")).toEqual({});
     expect(EmailValidator("test@test.technology")).toEqual({});
   });
+  test("Top-level domain length limit", () => {
+    expect(EmailValidator(`test@test.${"a".repeat(63)}`)).toEqual({});
+    expect(EmailValidator(`test@test.${"a".repeat(64)}`)).toEqual({
+      email: "Invalid email address",
+    });
+  });
   test("Required email", () => {
     const email = "";
     expect(EmailValidator(email)).toEqual({ email: "Required" });
