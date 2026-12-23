@@ -8,8 +8,8 @@ from django.test import TestCase, TransactionTestCase
 from django_test_migrations.migrator import Migrator
 
 from greedybear.cache import Cache
-from greedybear.consts import API_CACHE_ALIAS
-from greedybear.enums import IpReputation
+from greedybear.consts import API_CACHE_ALIAS, IP_REPUTATION_TAG_KEY
+from greedybear.enums import IpReputation, IpReputationSource
 from greedybear.models import (
     IOC,
     APISource,
@@ -21,6 +21,7 @@ from greedybear.models import (
     IocType,
     Sensor,
     SourceType,
+    Tag,
 )
 
 
@@ -52,7 +53,6 @@ class CustomTestCase(TestCase):
             scanner=True,
             payload_request=True,
             related_urls=[],
-            ip_reputation="",
             autonomous_system=cls.as_obj,
             destination_ports=[22, 23, 24],
             login_attempts=1,
@@ -74,7 +74,6 @@ class CustomTestCase(TestCase):
             scanner=True,
             payload_request=True,
             related_urls=[],
-            ip_reputation=IpReputation.MASS_SCANNER,
             autonomous_system=cls.as_obj,
             destination_ports=[22, 23, 24],
             login_attempts=1,
@@ -96,7 +95,6 @@ class CustomTestCase(TestCase):
             scanner=True,
             payload_request=True,
             related_urls=[],
-            ip_reputation=IpReputation.TOR_EXIT_NODE,
             autonomous_system=cls.as_obj,
             destination_ports=[22, 23, 24],
             login_attempts=1,
@@ -118,13 +116,16 @@ class CustomTestCase(TestCase):
             scanner=False,
             payload_request=True,
             related_urls=[],
-            ip_reputation="",
             autonomous_system=None,
             destination_ports=[],
             login_attempts=0,
             recurrence_probability=0.2,
             expected_interactions=5.5,
         )
+
+        # IP reputation lives in tags, one per source
+        Tag.objects.create(ioc=cls.ioc_2, key=IP_REPUTATION_TAG_KEY, value=IpReputation.MASS_SCANNER, source=IpReputationSource.MALTRAIL)
+        Tag.objects.create(ioc=cls.ioc_3, key=IP_REPUTATION_TAG_KEY, value=IpReputation.TOR_EXIT_NODE, source=IpReputationSource.TOR)
 
         cls.ioc.honeypots.add(cls.heralding)  # FEEDS
         cls.ioc.honeypots.add(cls.ciscoasa)  # FEEDS
@@ -309,7 +310,6 @@ class ExtractionTestCase(CustomTestCase):
         days_seen=None,
         first_seen=None,
         last_seen=None,
-        ip_reputation="",
         asn=1234,
         attacker_country="",
         attacker_country_code="",
@@ -331,7 +331,6 @@ class ExtractionTestCase(CustomTestCase):
         mock.login_attempts = login_attempts
         mock.first_seen = first_seen if first_seen is not None else datetime.now()
         mock.last_seen = last_seen if last_seen is not None else datetime.now()
-        mock.ip_reputation = ip_reputation
         mock.number_of_days_seen = len(mock.days_seen)
         mock.attacker_country = attacker_country
         mock.attacker_country_code = attacker_country_code

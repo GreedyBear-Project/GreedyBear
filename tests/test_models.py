@@ -1,5 +1,6 @@
 from django.db import IntegrityError
 
+from greedybear.consts import IP_REPUTATION_TAG_KEY
 from greedybear.enums import IpReputation
 from greedybear.models import Credential, HoneypotPayload, IocType, Sensor, Statistics, Tag, ViewType
 
@@ -22,14 +23,13 @@ class ModelsTestCase(CustomTestCase):
         self.assertEqual(self.ioc.scanner, True)
         self.assertEqual(self.ioc.payload_request, True)
         self.assertEqual(self.ioc.related_urls, [])
-        self.assertEqual(self.ioc.ip_reputation, "")
         self.assertEqual(self.ioc.autonomous_system.asn, "12345")
         self.assertEqual(self.ioc.destination_ports, [22, 23, 24])
         self.assertEqual(self.ioc.login_attempts, 1)
         self.assertEqual(self.ioc.recurrence_probability, 0.1)
         self.assertEqual(self.ioc.expected_interactions, 11.1)
 
-        self.assertEqual(self.ioc_2.ip_reputation, IpReputation.MASS_SCANNER)
+        self.assertEqual(self.ioc_2.tags.get(key=IP_REPUTATION_TAG_KEY).value, IpReputation.MASS_SCANNER)
 
         self.assertIn(self.heralding, self.ioc.honeypots.all())
         self.assertIn(self.ciscoasa, self.ioc.honeypots.all())

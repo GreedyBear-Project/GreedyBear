@@ -1,18 +1,22 @@
 from datetime import date, datetime
 from unittest.mock import Mock
 
-from greedybear.consts import PAYLOAD_REQUEST, SCANNER
+from greedybear.consts import IP_REPUTATION_TAG_KEY, PAYLOAD_REQUEST, SCANNER
+from greedybear.cronjobs.extraction.hit import Hit
 from greedybear.cronjobs.extraction.ioc_processor import IocProcessor
-from greedybear.enums import IpReputation
-from greedybear.models import IocType
+from greedybear.cronjobs.extraction.utils import iocs_from_hits
+from greedybear.cronjobs.repositories import IocRepository, SensorRepository
+from greedybear.enums import IpReputation, IpReputationSource
+from greedybear.models import IocType, Tag
 
-from . import ExtractionTestCase
+from . import CustomTestCase, ExtractionTestCase
 
 
 class TestAddIoc(ExtractionTestCase):
     def setUp(self):
         super().setUp()
-        self.processor = IocProcessor(self.mock_ioc_repo, self.mock_sensor_repo)
+        self.mock_tag_repo = Mock()
+        self.processor = IocProcessor(self.mock_ioc_repo, self.mock_sensor_repo, self.mock_tag_repo)
 
     def test_filters_sensor_ips(self):
         self.mock_sensor_repo.cache = {"192.168.1.1": Mock()}
@@ -238,6 +242,46 @@ class TestAddIoc(ExtractionTestCase):
 
         self.assertIsNotNone(result)
 
+    def test_adds_reputation_tags_after_save(self):
+        self.mock_sensor_repo.cache = {}
+        self.mock_ioc_repo.get_ioc_by_name.return_value = None
+        ioc = self._create_mock_ioc()
+        ioc._reputation_tags_to_add = {
+            IpReputationSource.LISTBOT: IpReputation.KNOWN_ATTACKER,
+            IpReputationSource.MALTRAIL: IpReputation.MASS_SCANNER,
+        }
+        self.mock_ioc_repo.save.return_value = ioc
+
+        self.processor.add_ioc(ioc, attack_type=SCANNER)
+
+        self.mock_tag_repo.set_ip_reputation_tag.assert_any_call(ioc.pk, IpReputationSource.LISTBOT, IpReputation.KNOWN_ATTACKER)
+        self.mock_tag_repo.set_ip_reputation_tag.assert_any_call(ioc.pk, IpReputationSource.MALTRAIL, IpReputation.MASS_SCANNER)
+        self.assertEqual(self.mock_tag_repo.set_ip_reputation_tag.call_count, 2)
+
+    def test_adds_reputation_tags_to_existing_ioc(self):
+        """On a repeat sighting the tags go to the stored IOC, not the fresh object."""
+        self.mock_sensor_repo.cache = {}
+        existing_ioc = self._create_mock_ioc()
+        self.mock_ioc_repo.get_ioc_by_name.return_value = existing_ioc
+        new_ioc = self._create_mock_ioc()
+        new_ioc._reputation_tags_to_add = {IpReputationSource.TOR: IpReputation.TOR_EXIT_NODE}
+        self.mock_ioc_repo.save.return_value = existing_ioc
+
+        self.processor.add_ioc(new_ioc, attack_type=SCANNER)
+
+        self.mock_tag_repo.set_ip_reputation_tag.assert_called_once_with(existing_ioc.pk, IpReputationSource.TOR, IpReputation.TOR_EXIT_NODE)
+
+    def test_no_reputation_tags_without_attribute(self):
+        """IOCs built outside iocs_from_hits (e.g. payload domains) have no tags to add."""
+        self.mock_sensor_repo.cache = {}
+        self.mock_ioc_repo.get_ioc_by_name.return_value = None
+        ioc = self._create_mock_ioc()
+        self.mock_ioc_repo.save.return_value = ioc
+
+        self.processor.add_ioc(ioc, attack_type=SCANNER)
+
+        self.mock_tag_repo.set_ip_reputation_tag.assert_not_called()
+
 
 class TestMergeIocs(ExtractionTestCase):
     def setUp(self):
@@ -283,13 +327,12 @@ class TestMergeIocs(ExtractionTestCase):
     def test_updating(self):
         old_time = datetime(2025, 1, 1, 12, 0, 0)
         new_time = datetime(2025, 1, 2, 12, 0, 0)
-        existing = self._create_mock_ioc(first_seen=old_time, last_seen=old_time, ip_reputation="old", asn=12)
-        new = self._create_mock_ioc(first_seen=new_time, last_seen=new_time, ip_reputation="new", asn=23)
+        existing = self._create_mock_ioc(first_seen=old_time, last_seen=old_time, asn=12)
+        new = self._create_mock_ioc(first_seen=new_time, last_seen=new_time, asn=23)
         result = self.processor._merge_iocs(existing, new)
         self.assertEqual(result.last_seen, new_time)
         self.assertEqual(result.autonomous_system.asn, 23)
         self.assertEqual(result.first_seen, old_time)
-        self.assertEqual(result.ip_reputation, "old")
 
     def test_last_seen_not_regressed(self):
         later = datetime(2025, 1, 2, 12, 0, 0)
@@ -320,33 +363,6 @@ class TestMergeIocs(ExtractionTestCase):
         result = self.processor._merge_iocs(existing, new)
 
         self.assertEqual(result.first_seen, earlier)
-
-    def test_preserves_reputation_when_new_is_empty(self):
-        """Existing ip_reputation must not be overwritten by an empty value."""
-        existing = self._create_mock_ioc(ip_reputation=IpReputation.MASS_SCANNER)
-        new = self._create_mock_ioc(ip_reputation="")
-
-        result = self.processor._merge_iocs(existing, new)
-
-        self.assertEqual(result.ip_reputation, IpReputation.MASS_SCANNER)
-
-    def test_preserves_reputation_when_existing_is_set(self):
-        """Existing ip_reputation must not be overwritten even if new has a value."""
-        existing = self._create_mock_ioc(ip_reputation=IpReputation.TOR_EXIT_NODE)
-        new = self._create_mock_ioc(ip_reputation=IpReputation.MASS_SCANNER)
-
-        result = self.processor._merge_iocs(existing, new)
-
-        self.assertEqual(result.ip_reputation, IpReputation.TOR_EXIT_NODE)
-
-    def test_fills_reputation_when_existing_is_empty(self):
-        """Empty existing ip_reputation should be filled by a non-empty new value."""
-        existing = self._create_mock_ioc(ip_reputation="")
-        new = self._create_mock_ioc(ip_reputation=IpReputation.MASS_SCANNER)
-
-        result = self.processor._merge_iocs(existing, new)
-
-        self.assertEqual(result.ip_reputation, IpReputation.MASS_SCANNER)
 
     def test_handles_empty_urls_and_ports(self):
         existing = self._create_mock_ioc(related_urls=[], destination_ports=[])
@@ -560,3 +576,34 @@ class TestUpdateDaysSeen(ExtractionTestCase):
 
         self.assertEqual(len(result.days_seen), 1)
         self.assertEqual(result.number_of_days_seen, 1)
+
+
+class TestReputationLatestWins(CustomTestCase):
+    """A repeat sighting keeps each source's reputation fresh (#1768)."""
+
+    def setUp(self):
+        self.processor = IocProcessor(IocRepository(), SensorRepository())
+
+    def _sight(self, ip_rep):
+        hit = Hit({"src_ip": "7.7.7.7", "type": "Cowrie", "@timestamp": "2025-01-01T12:00:00.000Z", "dest_port": 22, "ip_rep": ip_rep})
+        for ioc in iocs_from_hits([hit]):
+            self.processor.add_ioc(ioc, attack_type=SCANNER, honeypot_name="Cowrie")
+
+    def _listbot_values(self):
+        tags = Tag.objects.filter(ioc__name="7.7.7.7", key=IP_REPUTATION_TAG_KEY, source=IpReputationSource.LISTBOT)
+        return list(tags.values_list("value", flat=True))
+
+    def test_stale_value_is_replaced(self):
+        self._sight(IpReputation.KNOWN_ATTACKER)
+        self._sight(IpReputation.MASS_SCANNER)
+        self.assertEqual(self._listbot_values(), [IpReputation.MASS_SCANNER])
+
+    def test_first_value_fills_empty(self):
+        self._sight("")
+        self._sight(IpReputation.MASS_SCANNER)
+        self.assertEqual(self._listbot_values(), [IpReputation.MASS_SCANNER])
+
+    def test_empty_value_keeps_stored(self):
+        self._sight(IpReputation.MASS_SCANNER)
+        self._sight("")
+        self.assertEqual(self._listbot_values(), [IpReputation.MASS_SCANNER])

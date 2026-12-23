@@ -79,7 +79,6 @@ def get_features(iocs: list[dict], reference_day: str) -> pd.DataFrame:
                 "days_seen": ioc["days_seen"],
                 # CATEGORICAL FEATURES
                 "asn": str(ioc["asn"]),
-                "ip_reputation": ioc["ip_reputation"],
                 # MULTI VALUE FEATURES
                 "honeypots": ioc["feed_type"],
                 # NUMERICAL FEATURES

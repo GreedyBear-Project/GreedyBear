@@ -3,10 +3,9 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from django.db.models import F
 
-from greedybear.consts import MASS_SCANNER_DOMAINS
+from greedybear.consts import IP_REPUTATION_TAG_KEY, MASS_SCANNER_DOMAINS
 from greedybear.cronjobs.enrichment.base_enrichment import BaseEnrichmentJob
-from greedybear.cronjobs.repositories import IocRepository
-from greedybear.enums import IpReputation
+from greedybear.enums import IpReputation, IpReputationSource
 from greedybear.models import IOC, IocType
 
 # Number of concurrent DNS lookups.
@@ -31,19 +30,17 @@ class ReverseDNSCron(BaseEnrichmentJob):
     are rechecked on subsequent runs.
     """
 
-    SOURCE_NAME = "rdns"
+    SOURCE_NAME = IpReputationSource.RDNS
     WRITE_METHOD = "add"
 
-    def __init__(self, tag_repo=None, ioc_repo=None):
+    def __init__(self, tag_repo=None):
         """
         Initialize the cron job with repository dependencies.
 
         Args:
             tag_repo: Optional TagRepository instance for testing.
-            ioc_repo: Optional IocRepository instance for testing.
         """
         super().__init__(tag_repo)
-        self.ioc_repo = ioc_repo if ioc_repo is not None else IocRepository()
 
     def run(self) -> None:
         """
@@ -52,7 +49,7 @@ class ReverseDNSCron(BaseEnrichmentJob):
         1. Select top candidates using behavioral heuristics.
         2. Resolve PTR records in parallel.
         3. Store non-empty PTR results as tags.
-        4. Update reputation for IPs matching mass scanner domains.
+        4. Tag IPs matching mass scanner domains with an ip_reputation tag.
         """
         candidates = self._get_candidates()
 
@@ -79,9 +76,8 @@ class ReverseDNSCron(BaseEnrichmentJob):
             if self._matches_scanner_domain(ptr):
                 matched_ips.append(ip)
 
-        if matched_ips:
-            updated_count = self.ioc_repo.bulk_update_ioc_reputation(matched_ips, IpReputation.MASS_SCANNER.value)
-            self.log.info(f"Marked {updated_count} IPs as mass scanners via rDNS")
+                # Same source as the PTR tags, so it is written together with them.
+                tag_entries.append({"ioc_id": ip_to_id[ip], "key": IP_REPUTATION_TAG_KEY, "value": IpReputation.MASS_SCANNER})
 
         # Using add_tags instead of replace_tags_for_source because this job only checks
         # new candidate IPs each run and excludes ones already
@@ -106,11 +102,11 @@ class ReverseDNSCron(BaseEnrichmentJob):
         return list(
             IOC.objects.filter(
                 type=IocType.IP,
-                ip_reputation="",
                 number_of_days_seen__gt=2,
                 login_attempts=0,
                 interaction_count__lt=F("attack_count") * 2,
             )
+            .exclude(tags__key=IP_REPUTATION_TAG_KEY)
             .exclude(tags__source=self.SOURCE_NAME)
             .order_by("-number_of_days_seen")
             .values_list("id", "name")

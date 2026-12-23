@@ -107,7 +107,6 @@ class BaseFeedRequestSerializer(serializers.Serializer):
             "scanner",
             "payload_request",
             "high_credential_reuse",
-            "ip_reputation",
             "login_attempts",
             "recurrence_probability",
             "expected_interactions",
@@ -462,7 +461,6 @@ class SimpleFeedResponseSerializer(serializers.Serializer):
     last_seen = serializers.DateField(format="%Y-%m-%d")
     attack_count = serializers.IntegerField(min_value=1)
     interaction_count = serializers.IntegerField(min_value=1)
-    ip_reputation = serializers.CharField(allow_blank=True, max_length=32)
     asn = serializers.IntegerField(allow_null=True, min_value=1)
     destination_port_count = serializers.IntegerField(min_value=0)
     login_attempts = serializers.IntegerField(min_value=0)
