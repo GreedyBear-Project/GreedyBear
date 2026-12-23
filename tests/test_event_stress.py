@@ -356,14 +356,15 @@ class TestProcessIncomingEventStress(CustomTestCase):
 
     # -- 3b. Atomicity: crash mid-pipeline rolls back ALL 300 IOCs --
 
+    @patch("greedybear.process_event.invalidate_ioc_cache")
     @patch(PATCH_UPDATE_SCORES)
     @patch(PATCH_GET_ATTACK_TYPE, return_value="scanner")
     @patch(PATCH_IOC_PROCESSOR)
     @patch(PATCH_IOCS_FROM_HITS)
-    def test_atomic_rollback_with_300_iocs_on_crash(self, mock_hits, mock_proc_cls, mock_attack, mock_scores_cls):
+    def test_atomic_rollback_with_300_iocs_on_crash(self, mock_hits, mock_proc_cls, mock_attack, mock_scores_cls, mock_invalidate_cache):
         """
-        If UpdateScores crashes after 300 IOCs have been written inside the
-        transaction, the atomic block must roll back every single one.
+        If the last step of the transaction crashes after 300 IOCs have been
+        written, the atomic block must roll back every single one.
         No IOC row must survive in the database.
         """
         batch = self._make_batch("stress-atomic-300")
@@ -386,10 +387,9 @@ class TestProcessIncomingEventStress(CustomTestCase):
         proc.add_ioc.side_effect = side_effect_add_ioc
         mock_proc_cls.return_value = proc
 
-        # Force crash inside UpdateScores (inside the atomic block)
-        scores = MagicMock()
-        scores.score_only.side_effect = RuntimeError("Broker lost connection during scoring!")
-        mock_scores_cls.return_value = scores
+        # Force a crash at the end of the atomic block, after the IOCs were scored
+        # and the RawEvents marked processed. A failed scoring alone keeps the batch.
+        mock_invalidate_cache.side_effect = RuntimeError("Broker lost connection at the end of the batch!")
 
         process_incoming_event(self.api_source.id, batch.task_id)
 
