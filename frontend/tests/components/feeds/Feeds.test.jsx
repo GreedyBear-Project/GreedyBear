@@ -370,7 +370,8 @@ describe("Feeds component", () => {
             <Feeds />
           </BrowserRouter>,
         );
-        const prioritizationSelectElement = screen.getByLabelText("Prioritize:");
+        const prioritizationSelectElement =
+          screen.getByLabelText("Prioritize:");
         expect(prioritizationSelectElement).toHaveValue(prioritize);
         const lastSeenHeader = screen.getByRole("button", {
           name: /Last Seen/i,
