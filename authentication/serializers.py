@@ -10,7 +10,6 @@ from certego_saas.settings import certego_apps_settings
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.db.models import Q
 from durin.models import AuthToken
 from rest_email_auth import models as rest_email_auth_models
 from rest_email_auth import signals
@@ -93,7 +92,7 @@ class RegistrationSerializer(rest_email_auth.serializers.RegistrationSerializer)
         user.set_password(password)
         user.email = email
 
-        existing = rest_email_auth_models.EmailAddress.objects.filter(email=email).first()
+        existing = rest_email_auth_models.EmailAddress.objects.filter(email__iexact=email).first()
         if existing:
             # do not leak registered emails: no new user, only a notification
             existing.send_duplicate_notification()
@@ -169,43 +168,59 @@ class GreedyBearPasswordResetSerializer(rest_email_auth.serializers.PasswordRese
 
 
 class LoginSerializer(AuthTokenSerializer):
+    @staticmethod
+    def _get_user_by_email(email):
+        """
+        Find the account an email address belongs to, ignoring case.
+
+        User.email is not unique, so several accounts can match. In that case
+        only the account with exactly this address is used.
+
+        Args:
+            email: The login value entered by the user.
+
+        Returns:
+            The matching user, or None if there is no match or it is ambiguous.
+        """
+        users = list(User.objects.filter(email__iexact=email))
+        if len(users) > 1:
+            exact_email = User.objects.normalize_email(email)
+            users = [user for user in users if user.email == exact_email]
+        return users[0] if len(users) == 1 else None
+
     def validate(self, attrs):
         login_value = attrs.get("username")
         # If user has entered email we try email->username mapping
-        try:
-            user = User.objects.get(email__iexact=login_value)
+        user = self._get_user_by_email(login_value)
+        if user is not None:
             attrs["username"] = user.username
-        except User.DoesNotExist:
+        else:
             # Either user has entered username, or email entered doesn't exist
-            pass
+            user = User.objects.filter(username=login_value).first()
 
         try:
             return super().validate(attrs)
         except rfs.ValidationError as exc:
-            try:
-                # Check if either of the two, username or email exists
-                user = User.objects.get(Q(username=login_value) | Q(email__iexact=login_value))
-            except User.DoesNotExist:
+            if user is None:
                 # we do not want to leak info
                 # so just raise the original exception without context.
                 # Hash a password anyway, so this takes as long as the case below.
                 User().set_password(attrs.get("password") or "")
                 raise exc from None
-            else:
-                # The status messages are only shown once the right password is given,
-                # otherwise anyone could probe which accounts exist and what state they are in.
-                # The password is checked for every existing account, active or not,
-                # so the time taken does not give the account state away either.
-                password_is_right = user.check_password(attrs.get("password") or "")
-                if not user.is_active:
-                    if password_is_right:
-                        if user.is_email_verified is False:
-                            exc.detail = "Your account is pending email verification."  # ty: ignore[invalid-assignment]
-                        elif user.approved is None:
-                            exc.detail = "Your account is pending activation by our team."  # ty: ignore[invalid-assignment]
-                        elif user.approved is False:
-                            exc.detail = "Your account was declined."  # ty: ignore[invalid-assignment]
-                    logger.info(f"User {user} is not active. Error message: {exc.detail}")
+            # The status messages are only shown once the right password is given,
+            # otherwise anyone could probe which accounts exist and what state they are in.
+            # The password is checked for every existing account, active or not,
+            # so the time taken does not give the account state away either.
+            password_is_right = user.check_password(attrs.get("password") or "")
+            if not user.is_active:
+                if password_is_right:
+                    if user.is_email_verified is False:
+                        exc.detail = "Your account is pending email verification."  # ty: ignore[invalid-assignment]
+                    elif user.approved is None:
+                        exc.detail = "Your account is pending activation by our team."  # ty: ignore[invalid-assignment]
+                    elif user.approved is False:
+                        exc.detail = "Your account was declined."  # ty: ignore[invalid-assignment]
+                logger.info(f"User {user} is not active. Error message: {exc.detail}")
             raise exc from None
 
 
