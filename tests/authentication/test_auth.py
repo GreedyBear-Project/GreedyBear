@@ -332,9 +332,10 @@ class TestUserAuth(CustomOAuthTestCase):
             "first_name": "blahblah",
             "last_name": "blahblah",
             "password": "greedybear",
+            "profile": self.testregisteruser["profile"],
         }
 
-        response = self.client.post(register_uri, body)
+        response = self.client.post(register_uri, body, format="json")
         content = response.json()
 
         # response assertions
@@ -358,6 +359,7 @@ class TestUserAuth(CustomOAuthTestCase):
             "first_name": "blahblah",
             "last_name": "blahblah",
             "password": "Greedy Bear Password 123",
+            "profile": self.testregisteruser["profile"],
         }
 
         response = self.client.post(register_uri, body, format="json")
@@ -665,6 +667,21 @@ class PasswordPolicyTestCase(CustomOAuthTestCase):
             "username": "new.user",
             "first_name": "new",
             "last_name": "user",
+            "password": "new.user12345",
+            "profile": {"company_name": "companytest", "company_role": "greedybear test", "discover_from": "other"},
+        }
+        response = self.client.post(register_uri, body, format="json")
+        self.assertEqual(response.status_code, 400, msg=response.json())
+        self.assertIn("password", response.json().get("errors", response.json()))
+        self.assertFalse(User.objects.filter(username="new.user").exists())
+
+    def test_register_checks_similarity_against_validated_username(self):
+        # DRF trims the username to "new.user": the raw padded value would let the password through
+        body = {
+            "email": "someone@example.com",
+            "username": "  new.user  ",
+            "first_name": "Alice",
+            "last_name": "Smith",
             "password": "new.user12345",
             "profile": {"company_name": "companytest", "company_role": "greedybear test", "discover_from": "other"},
         }

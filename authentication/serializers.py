@@ -96,10 +96,19 @@ class RegistrationSerializer(rest_email_auth.serializers.RegistrationSerializer)
         return profile
 
     def validate_password(self, password):
-        # The user does not exist yet: build an unsaved one from the submitted details
-        # so the password can also be checked for similarity to them.
-        user = User(**{field: self.initial_data.get(field) for field in ("username", "email", "first_name", "last_name")})
-        return validate_password_policy(password, user)
+        # The full check needs the other validated fields: see validate().
+        return password
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        # The user does not exist yet: build an unsaved one from the validated details,
+        # the same values create() saves, so the password is also checked for similarity to them.
+        user = User(**{field: attrs.get(field) for field in ("username", "email", "first_name", "last_name")})
+        try:
+            validate_password_policy(attrs["password"], user)
+        except rfs.ValidationError as exc:
+            raise rfs.ValidationError({"password": exc.detail}) from exc
+        return attrs
 
     def create(self, validated_data):
         validated_data.pop("profile", None)
