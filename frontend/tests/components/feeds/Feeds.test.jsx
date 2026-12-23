@@ -360,6 +360,31 @@ describe("Feeds component", () => {
       });
     });
 
+    test.each(["likely_to_recur", "most_expected_hits"])(
+      "resets %s prioritization to recent when a column is sorted",
+      async (prioritize) => {
+        window.history.replaceState({}, "", `/?prioritize=${prioritize}`);
+        const user = userEvent.setup();
+        render(
+          <BrowserRouter>
+            <Feeds />
+          </BrowserRouter>,
+        );
+        const prioritizationSelectElement = screen.getByLabelText("Prioritize:");
+        expect(prioritizationSelectElement).toHaveValue(prioritize);
+        const lastSeenHeader = screen.getByRole("button", {
+          name: /Last Seen/i,
+        });
+        await user.click(lastSeenHeader);
+        await waitFor(() => {
+          const params = new URLSearchParams(window.location.search);
+          expect(prioritizationSelectElement).toHaveValue("recent");
+          expect(params.get("ordering")).toBeTruthy();
+          expect(params.get("prioritize")).toBeNull();
+        });
+      },
+    );
+
     test("resets all filters to defaults and disables itself when clicked", async () => {
       const user = userEvent.setup();
       render(

@@ -32,7 +32,6 @@ function useTableSearchParams() {
 
 export function useTableFilters(defaultValues) {
   const [searchParams, updateSearchParams] = useTableSearchParams();
-
   const filters = React.useMemo(
     () =>
       Object.fromEntries(
@@ -43,21 +42,24 @@ export function useTableFilters(defaultValues) {
       ),
     [defaultValues, searchParams],
   );
-
   const applyFilters = React.useCallback(
-    (values) => {
+    (values, extraRemovedKeys = []) => {
+      const removedKeys = Array.isArray(extraRemovedKeys)
+        ? extraRemovedKeys
+        : [];
       const applied = {};
-
       for (const [key, fallback] of Object.entries(defaultValues)) {
         const value = values[key]?.trim();
         if (value && value !== fallback) applied[key] = value;
       }
-
-      updateSearchParams(applied, ["page", ...Object.keys(defaultValues)]);
+      updateSearchParams(applied, [
+        "page",
+        ...Object.keys(defaultValues),
+        ...removedKeys,
+      ]);
     },
     [defaultValues, updateSearchParams],
   );
-
   const resetFilters = React.useCallback(
     () =>
       updateSearchParams({}, [
@@ -67,17 +69,10 @@ export function useTableFilters(defaultValues) {
       ]),
     [defaultValues, updateSearchParams],
   );
-
-  const clearOrdering = React.useCallback(
-    () => updateSearchParams({}, ["ordering"]),
-    [updateSearchParams],
-  );
-
   return {
     filters,
     applyFilters,
     resetFilters,
-    clearOrdering,
     hasOrdering: searchParams.has("ordering"),
   };
 }
