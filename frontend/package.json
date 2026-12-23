@@ -62,7 +62,7 @@
     "eslint": "^9.39.5",
     "jsdom": "^31.3.0",
     "prettier": "^3.10.3",
-    "stylelint": "^17.16.0",
+    "stylelint": "^18.2.0",
     "vite": "^8.4.4",
     "vitest": "^5.1.2"
   }
