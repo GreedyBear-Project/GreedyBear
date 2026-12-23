@@ -698,9 +698,9 @@ class TestProcessIncomingEvent(CustomTestCase):
         Ensure that if a crash occurs mid-pipeline (e.g., while linking payloads),
         all previous database modifications within the loop are completely rolled back.
         """
-        # 1. Setup a real raw event and mock hits to produce a valid IOC
+        # 1. Setup a real raw event and an unsaved IOC, so add_ioc writes a real row
         self._make_raw(src_ip="7.7.7.7")
-        mock_hits.return_value = [make_ioc("7.7.7.7")]
+        mock_hits.return_value = [IOC(name="7.7.7.7", type="ip")]
 
         # 2. Force the pipeline to crash after add_ioc already saved the IOC
         mock_payload_hashes.side_effect = RuntimeError("Database connection lost while linking payloads!")
@@ -734,7 +734,8 @@ class TestProcessIncomingEvent(CustomTestCase):
         the batch's IOCs are still committed and the batch completes.
         """
         self._make_raw(src_ip="7.7.7.7")
-        mock_hits.return_value = [make_ioc("7.7.7.7")]
+        # an unsaved IOC, so add_ioc writes a real row
+        mock_hits.return_value = [IOC(name="7.7.7.7", type="ip")]
 
         def failing_scoring(iocs):
             # a write made by the scoring must be rolled back with it
