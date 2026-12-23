@@ -2,6 +2,14 @@
 
 Guidance for AI coding agents working in this repository.
 
+## Agent Workflow
+
+- Before editing, inspect `git status` and preserve unrelated or uncommitted changes.
+- Make the smallest scoped change; do not reformat unrelated files.
+- Do not commit or push unless explicitly requested.
+- Ask before running destructive or state-changing commands.
+- Verify the change with the relevant commands below.
+
 ## Project Overview
 
 GreedyBear is a threat intelligence platform that extracts Indicators of Compromise (IOCs) from TPOT honeypot clusters and generates threat feeds. It's part of The Honeynet Project and provides public feeds at greedybear.honeynet.org.
@@ -9,60 +17,97 @@ GreedyBear is a threat intelligence platform that extracts Indicators of Comprom
 ## Tech Stack
 
 - **Backend**: Django 5.2, Django REST Framework, PostgreSQL 18, Elasticsearch 9.x, Django Q2 (task scheduling), uv (dependency management, `pyproject.toml`/`uv.lock`)
-- **Frontend**: React 19, Zustand (state), Bootstrap 5, Recharts, Vite (build), Vitest (testing), in-tree gb-ui component library, TanStack Table v8
+- **Frontend**: React 19, Zustand (state), Bootstrap 5, Recharts, Vite (build), Vitest (testing), in-tree gb-ui component library, TanStack Table v9
 - **ML**: scikit-learn, pandas, numpy, datasketch (MinHash for clustering)
 - **Infrastructure**: Docker Compose, gunicorn, nginx
 
 ## Common Commands
 
+Run commands from the repository root unless a subsection says otherwise.
+
 ### Development Setup
+
 ```bash
-./gbctl init --dev          # Initialize environment files
-./gbctl up --dev            # Start services with hot-reload
-./gbctl down                # Stop and remove all services
-./gbctl logs                # View container logs
-./gbctl logs app            # View Django application logs
-./gbctl health              # Health check all services
-./gbctl create-admin        # Create Django superuser
-# Also: start/stop/restart, ps, build, pull, update, clean --force (destructive)
+# Initialize environment files; may prompt before replacing existing configuration
+./gbctl init --dev
+# Service lifecycle; changes running containers
+./gbctl up                  # Start services with hot-reload after init --dev
+./gbctl down                # Stop and remove services
+# Read-only inspection
+./gbctl logs
+./gbctl logs app
+./gbctl health
+./gbctl ps
+# Create a Django superuser; changes the database
+./gbctl create-admin
+# Destructive: removes all data and resets the deployment; only with explicit request
+./gbctl clean --force
 ```
 
+Other service commands (`start`, `stop`, `restart`, `build`, `pull`, and `update`) also change local state; use them only when needed.
+
 ### Testing
+
+#### Backend (repository root)
+
 ```bash
-# Backend
 python manage.py test                                              # All tests
 python manage.py test tests.api.views.test_feeds_view              # Specific module
 python manage.py test tests.greedybear.cronjobs                    # Test package
 python manage.py test --tag=migration --failfast                   # Migration tests only
+```
 
-# Frontend (from frontend/)
-npm test                    # Run Vitest tests
-npm run test-coverage       # With coverage
+If the app is already running in Docker, prefer to run the tests there:
+
+```bash
+docker exec greedybear_app python3 manage.py test
+```
+
+#### Frontend (`frontend/`)
+
+```bash
+npm test -- --run           # One-shot Vitest run
+npm run test-coverage       # Coverage run
 npm run test:visual         # Playwright visual tests
 ```
 
-### Linting
-```bash
-# Python (ruff, line-length 160)
-ruff check .
-ruff format .
-ty check                    # Type checking (config in pyproject.toml, runs in CI)
+### Linting and Formatting
 
-# Frontend (from frontend/)
+#### Python (repository root)
+
+```bash
+# Read-only checks
+uv run ruff check .
+uv run ruff format --check .
+uv run ty check
+# Write operation; only when formatting is requested
+uv run ruff format .
+```
+
+#### Frontend (`frontend/`)
+
+```bash
+# Read-only checks
 npm run lint                # ESLint
 npm run lint-scss           # Stylelint
 npm run formatter           # Prettier check
-# Add -fix suffix for auto-fix variants (lint-fix, lint-scss-fix, formatter-fix)
+# Write variants; only when requested
+npm run lint-fix
+npm run lint-scss-fix
+npm run formatter-fix
 ```
 
 Linter configurations live in `.github/configurations/` (`python_linters/`, `node_linters/`).
 
 ### Database
+
+Run from the repository root. These commands can write migrations or change data; inspect and confirm before running:
+
 ```bash
-python manage.py makemigrations
-python manage.py migrate
+python manage.py makemigrations  # Writes migration files
+python manage.py migrate         # Applies schema changes
 ./gbctl backup
-./gbctl restore <backup-file>
+./gbctl restore <backup-file>    # Destructive; explicit confirmation required
 ```
 
 ## Architecture
@@ -74,75 +119,27 @@ Elasticsearch (TPOT logs) ─┐
 POST /api/events/add/ ─────┘   (push-based ingestion from external honeypots)
 ```
 
-### Extraction Pipeline (`greedybear/cronjobs/extraction/`)
-Runs every `EXTRACTION_INTERVAL` minutes (default 10, must be a divisor of 60).
-- `ExtractionPipeline` orchestrates: queries Elasticsearch → groups by honeypot → extracts IOCs → scores
-- Strategy pattern: `CowrieExtractionStrategy`, `HeraldingExtractionStrategy`, `TannerExtractionStrategy`, `GenericExtractionStrategy` (created via `ExtractionStrategyFactory` in `strategies/factory.py`)
-- `IocProcessor` merges/updates IOC records
-- Repository pattern in `greedybear/cronjobs/repositories/`: `ElasticRepository` (logs), `IocRepository` (database), `SensorRepository`, `TrendingBucketRepository`, etc.
-- At midnight, the extraction run also triggers ML model retraining (`train_and_update()`)
-- The extraction task also triggers honeypot payload extraction (`extract_honeypot_payloads()`)
+### Backend
 
-### Event Ingestion API (`api/views/event.py`, `greedybear/process_event.py`)
-Push-based ingestion so external honeypot operators can inject events (GreedyBear as data sink, not just T-Pot puller):
-- `POST /api/events/add/` — batch submit (max 10,000 events), returns `202 Accepted` with `task_id`/`status_url`; `GET /api/events/status/<task_id>/` — batch status. Both require `CookieTokenAuthentication` and an active `APISource` linked to the user.
-- Raw events are bulk-saved as `RawEvent` rows tracked by an `EventStatus` batch; processing is offloaded via Django Q to `process_incoming_event`, which normalizes events into generic hit dicts and reuses `iocs_from_hits()`, `IocProcessor`, and `UpdateScores`. Honeypot-specific strategies are intentionally skipped (Elasticsearch-only fields).
-- Provenance is tracked via `Sensor.source_type` (`"external"` vs T-Pot), not an IOC field.
-- Abuse prevention: invalid batches increment `APISource.invalid_event_count`; crossing a threshold sets `is_active = False` until an admin unlocks. The counter is periodically reset.
-
-### ML Scoring (`greedybear/cronjobs/scoring/`)
-- `RandomForestScorer` predicts IOC recurrence probability (`RFClassifier`/`RFRegressor` in `random_forest.py`)
-- `TrainModels` retrains daily; `UpdateScores` applies predictions (`scoring_jobs.py`)
-- Models stored in `mlmodels/` directory
-
-### Command Clustering (`greedybear/cronjobs/commands/`)
-- LSH (Locality-Sensitive Hashing) clusters attacker command sequences from Cowrie
-- Optional: controlled by `CLUSTER_COWRIE_COMMAND_SEQUENCES` env var
-
-### Payload Extraction (`greedybear/cronjobs/payload_extraction.py`)
-- `PayloadExtractionJob` stores honeypot-captured files as `HoneypotPayload` records using `QuarantineStorage` (`greedybear/storage.py`), a custom `FileSystemStorage` that quarantines samples
-
-### Trending Attackers (`greedybear/cronjobs/trending.py`)
-- Aggregates attacker activity into `AttackerActivityBucket` records powering `/api/feeds/trending/` and the frontend `FeedsTrending` page; buckets cleaned up hourly
-
-### Task Scheduling (`greedybear/cronjobs/schedules.py`)
-Uses Django Q2 (not Celery) with cron scheduling, configured via `setup_schedules` management command. Orphaned schedules are auto-removed. Jobs include extraction (every `EXTRACTION_INTERVAL` min), honeypot/log monitoring (hourly), command clustering + DB cleanup (daily), reverse DNS checks and credential-reuse detection (daily), and external feed fetchers (FireHol, Tor exit nodes, mass scanners, WhatsMyIP, ThreatFox, AbuseIPDB, Spamhaus DROP) weekly on Sundays at deterministic per-job times outside 00:00–02:00. External fetchers use the shared `HttpClient` (`greedybear/cronjobs/http_client.py`).
-
-### Core Domain Models (`greedybear/models.py`)
-- `IOC`: IP/domain indicators with attack metrics, ML scores, honeypot associations
-- `CowrieSession`, `Credential`, `CowrieFileTransfer`: SSH honeypot session records
-- `CommandSequence`: Clustered attacker command patterns
-- `Honeypot`: Honeypot types (Cowrie, Dionaea, Heralding, etc.)
-- `Sensor`, `AutonomousSystem`, `Tag`: IOC context/attribution (`Sensor.source_type` distinguishes T-Pot vs external)
-- Event ingestion: `APISource` (external sender, one-to-one with `User`), `RawEvent` (raw event buffer), `EventStatus` (batch tracking)
-- `HoneypotPayload`: quarantined captured files
-- `AttackerActivityBucket`: trending-feed aggregation
-- `ShareToken`: shareable feed access tokens
-- External data: `FireHolList`, `TorExitNode`, `MassScanner`, `WhatsMyIPDomain`
-
-### API Layer (`api/views/`)
-- `feeds.py`: Feed generation (text, JSON, CSV, NDJSON) with filtering. Public: `SimpleFeedView`, `PaginatedFeedView`, `TrendingFeedView`, `ConsumeFeedView` (token-based). Auth required: `AdvancedFeedView` (`/api/feeds/advanced/`), `AsnFeedView` (`/api/feeds/asn/`), `ShareTokenViewSet` (create/revoke/list share tokens)
-- `enrichment.py`: IP/domain reputation lookup
-- `cowrie_session.py`: Session details and credentials
-- `command_sequence.py`: Command clustering visualization
-- `event.py`: Event ingestion endpoints (see above)
-- `sensor.py`, `statistics.py`, `honeypots.py`, `health.py`, `news.py`: sensor registration, dashboard statistics, honeypot list, health check, news
-- OpenAPI schema via drf-spectacular at `/api/schema/` (Swagger UI + Redoc)
+- **Extraction** (`greedybear/cronjobs/extraction/`): Runs every `EXTRACTION_INTERVAL` minutes (default 10; must divide 60). The pipeline queries Elasticsearch, groups hits by honeypot, extracts IOCs, and scores them. A completed day triggers `train_and_update()`; the extraction task also triggers payload extraction. See the [strategy factory](greedybear/cronjobs/extraction/strategies/factory.py) and [repositories](greedybear/cronjobs/repositories/) for implementation details.
+- **Event ingestion** (`api/views/event.py`, `greedybear/process_event.py`): `POST /api/events/add/` accepts batches up to 10,000 events and returns `202 Accepted` with `task_id`/`status_url`; `GET /api/events/status/<task_id>/` reports batch status. Both require `CookieTokenAuthentication` and an active `APISource`. Raw events are stored as `RawEvent` rows tracked by `EventStatus`; Django Q processing reuses the generic IOC pipeline and skips Elasticsearch-only honeypot strategies. `Sensor.source_type` records `"external"` versus T-Pot provenance. Invalid batches increment `APISource.invalid_event_count` and can deactivate the source until an admin unlocks it.
+- **Scheduling** (`greedybear/cronjobs/schedules.py`): Django Q2 cron scheduling, not Celery, configured by `setup_schedules`; orphaned schedules are removed. Jobs cover extraction, monitoring, clustering/cleanup, reverse DNS/credential checks, and external feed fetchers. External fetchers use `greedybear/cronjobs/http_client.py`.
+- **Other cronjobs**: ML scoring (`greedybear/cronjobs/scoring/`), optional Cowrie command clustering (`greedybear/cronjobs/commands/`, controlled by `CLUSTER_COWRIE_COMMAND_SEQUENCES`), payload extraction (`greedybear/cronjobs/payload_extraction.py`), and trending attackers (`greedybear/cronjobs/trending.py`). Payloads use `QuarantineStorage` (`greedybear/storage.py`); trending buckets power `/api/feeds/trending/` and are cleaned hourly.
+- **Models and API**: [`greedybear/models.py`](greedybear/models.py) contains the domain models; [`api/views/`](api/views/) contains feed, enrichment, session, command-sequence, ingestion, sensor, statistics, honeypot, health, and news endpoints. OpenAPI schema is available at `/api/schema/`.
 
 ### Frontend (`frontend/src/`)
-- Lazy-loaded routes in `components/Routes.jsx`
-- State management via Zustand hooks in `stores/`
-- Shared UI components (gb-ui) live in-tree at `components/common/gb-ui/` (moved from the external `GreedyBear-Project/gb-ui` package in #1482), exported via its `index.js`
-- `gb-ui/components/table/DataTable.jsx` is the sole `@tanstack/react-table` consumer: a v7-style (`Header`/`Cell`/`Filter`, `getRowProps` hooks) compatibility layer over the v8 `useReactTable` API. Tests such as `Feeds.test.jsx` mock `gb-ui/index`, so DataTable is not exercised by Vitest
-- Dashboard is configuration-driven: `components/dashboard/widgetRegistry.js` maps widget type → component/defaults, `DashboardRenderer.jsx` renders a widget config array, `WidgetWrapper.jsx` standardizes card/loading/error handling, `defaultDashboardConfig.js` provides the layout, and the `useWidgetData` hook (`hooks/useWidgetData.js`) handles fetch-with-time-picker
-- Dev server on port 3001, proxies API to localhost:80
+
+Routes are lazy-loaded in `frontend/src/components/Routes.jsx`; state uses Zustand hooks in `frontend/src/stores/`. Shared UI lives in `frontend/src/components/common/gb-ui/`; `frontend/src/components/common/gb-ui/components/table/DataTable.jsx` is the TanStack Table compatibility layer over `useTable`. Dashboard widgets are configuration-driven through `frontend/src/components/dashboard/`; `frontend/src/hooks/useWidgetData.js` handles fetch-with-time-picker. The dev server uses port 3001 and proxies API requests to `localhost:80`.
 
 ## Configuration
 
-- **Environment**: `docker/env_file` (copy from `env_file_template`)
-- **Django settings**: `greedybear/settings.py` — reads from environment variables
-- **Elasticsearch**: Required via `ELASTIC_ENDPOINT` env var (exits with code 9 if missing in non-debug mode)
-- **Ruff config**: `pyproject.toml` under `[tool.ruff]` — line length 160, target Python 3.13
+- **Compose settings**: The root `.env` is used by `gbctl` for `COMPOSE_PROJECT_NAME` and `COMPOSE_FILE`; `./gbctl init` creates or updates it. The repository also contains `.env_template`.
+- **Application settings**: `docker/env_file`, normally initialized from `docker/env_file_template` by `./gbctl init`.
+- **Database settings**: `docker/env_file_postgres`, normally initialized from `docker/env_file_postgres_template` by `./gbctl init`.
+- **Django settings**: `greedybear/settings.py` — reads from environment variables.
+- **Elasticsearch**: `ELASTIC_ENDPOINT` accepts a comma-separated list. If missing, the application warns and sets `ELASTIC_CLIENT = None`; Elasticsearch-dependent features are unavailable, but the application can still start.
+- **Ruff config**: `pyproject.toml` under `[tool.ruff]` — line length 160, target Python 3.13.
+- **Secrets**: Do not print or commit secret values from environment files; use templates and local configuration.
 
 ## Testing Conventions
 
@@ -187,5 +184,5 @@ These rules cover GitHub communication only. Code comments and docstrings are pa
 
 ## Important Notes
 
-- Data retention defaults (days, see `settings.py`): IOCs 3650, CowrieSessions 365, CommandSequences 365, Statistics 730, RawEvents 7, EventStatus 30; trending buckets 744 hours
+- Data retention defaults (days, see `settings.py`): IOCs 3650, CowrieSessions 365, CommandSequences 365, Statistics 730, RawEvents 7, EventStatus 30, ExtractionRuns 30; trending buckets 744 hours
 - Contributors interested in participating in any future Google Summer of Code must not use any LLM-based tools at all.
