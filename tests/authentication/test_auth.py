@@ -35,7 +35,7 @@ class TestUserAuth(CustomOAuthTestCase):
             "username": "testregisteruser",
             "first_name": "testregisteruser",
             "last_name": "testregisteruser",
-            "password": "testregisteruser",
+            "password": "averystrongpassword",
             "profile": {
                 "company_name": "companytest",
                 "company_role": "greedybear test",
@@ -658,6 +658,20 @@ class PasswordPolicyTestCase(CustomOAuthTestCase):
         self.assertIn(field, body.get("errors", body))
         self.user.refresh_from_db()
         self.assertTrue(self.user.check_password(self.creds["password"]))
+
+    def test_register_rejects_password_similar_to_user(self):
+        body = {
+            "email": "new.user@example.com",
+            "username": "new.user",
+            "first_name": "new",
+            "last_name": "user",
+            "password": "new.user12345",
+            "profile": {"company_name": "companytest", "company_role": "greedybear test", "discover_from": "other"},
+        }
+        response = self.client.post(register_uri, body, format="json")
+        self.assertEqual(response.status_code, 400, msg=response.json())
+        self.assertIn("password", response.json().get("errors", response.json()))
+        self.assertFalse(User.objects.filter(username="new.user").exists())
 
     def test_reset_rejects_password_shorter_than_12_characters(self):
         # passes Django's 8-character minimum but not REGEX_PASSWORD
