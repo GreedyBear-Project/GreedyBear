@@ -78,8 +78,8 @@ function FeedsTable({ tableParams, onDataLoad, onSortChange }) {
     }
   }, [feedsData, onDataLoad]);
 
-  // if the current prioritization mode overrides ordering on the backend
-  // notify the parent so it can reset prioritization to "recent".
+  // If sorting is applied while an overriding prioritization is active,
+  // reset prioritization to recent while preserving the new ordering.
   React.useEffect(() => {
     const params = new URLSearchParams(location.search);
     if (
@@ -150,7 +150,14 @@ export default function Feeds() {
                 <Formik
                   initialValues={filters}
                   enableReinitialize
-                  onSubmit={applyFilters}
+                  onSubmit={(values) =>
+                    applyFilters(
+                      values,
+                      OVERRIDING_PRIORITIZATIONS.includes(values.prioritize)
+                        ? ["ordering"]
+                        : [],
+                    )
+                  }
                 >
                   {(formik) => {
                     return (

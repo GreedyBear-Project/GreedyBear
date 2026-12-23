@@ -43,13 +43,20 @@ export function useTableFilters(defaultValues) {
     [defaultValues, searchParams],
   );
   const applyFilters = React.useCallback(
-    (values) => {
+    (values, extraRemovedKeys = []) => {
+      const removedKeys = Array.isArray(extraRemovedKeys)
+        ? extraRemovedKeys
+        : [];
       const applied = {};
       for (const [key, fallback] of Object.entries(defaultValues)) {
         const value = values[key]?.trim();
         if (value && value !== fallback) applied[key] = value;
       }
-      updateSearchParams(applied, ["page", ...Object.keys(defaultValues)]);
+      updateSearchParams(applied, [
+        "page",
+        ...Object.keys(defaultValues),
+        ...removedKeys,
+      ]);
     },
     [defaultValues, updateSearchParams],
   );
