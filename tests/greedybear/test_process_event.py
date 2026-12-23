@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.files.base import ContentFile
+from django.db import connection
 from django.test import override_settings
 from django.utils import timezone
 
@@ -690,20 +691,19 @@ class TestProcessIncomingEvent(CustomTestCase):
         self.assertFalse(raw_event.processed)
 
     @patch(PATCH_IOCS_FROM_HITS)
-    @patch("greedybear.process_event.UpdateScores")
-    def test_atomic_transaction_rolls_back_on_mid_pipeline_crash(self, mock_scores_cls, mock_hits):
+    @patch(PATCH_UPDATE_SCORES)
+    @patch("greedybear.process_event._process_payload_hashes")
+    def test_atomic_transaction_rolls_back_on_mid_pipeline_crash(self, mock_payload_hashes, mock_scores_cls, mock_hits):
         """
-        Ensure that if a crash occurs mid-pipeline (e.g., inside UpdateScores),
+        Ensure that if a crash occurs mid-pipeline (e.g., while linking payloads),
         all previous database modifications within the loop are completely rolled back.
         """
         # 1. Setup a real raw event and mock hits to produce a valid IOC
         self._make_raw(src_ip="7.7.7.7")
         mock_hits.return_value = [make_ioc("7.7.7.7")]
 
-        # 2. Force the pipeline to violently crash right at the end of the loop (during Scoring)
-        mock_scores_instance = MagicMock()
-        mock_scores_instance.score_only.side_effect = RuntimeError("Database connection lost during scoring!")
-        mock_scores_cls.return_value = mock_scores_instance
+        # 2. Force the pipeline to crash after add_ioc already saved the IOC
+        mock_payload_hashes.side_effect = RuntimeError("Database connection lost while linking payloads!")
 
         # 3. Trigger the ingestion processor
         process_incoming_event(self.api_source.id, self.batch.task_id)
@@ -720,10 +720,42 @@ class TestProcessIncomingEvent(CustomTestCase):
         # With the transaction block, it must be completely rolled back.
         ioc_exists = IOC.objects.filter(name="7.7.7.7").exists()
         self.assertFalse(ioc_exists, "The IOC record leaked into the database despite a pipeline crash!")
+        mock_scores_cls.return_value.score_only.assert_not_called()
 
         # The raw event tracking flag should also remain False so it can be retried safely later
         raw_event = RawEvent.objects.filter(batch=self.batch).first()
         self.assertFalse(raw_event.processed)
+
+    @patch(PATCH_IOCS_FROM_HITS)
+    @patch(PATCH_UPDATE_SCORES)
+    def test_failed_scoring_keeps_the_batch(self, mock_scores_cls, mock_hits):
+        """
+        Scoring runs in its own savepoint: a failure there only undoes the scoring,
+        the batch's IOCs are still committed and the batch completes.
+        """
+        self._make_raw(src_ip="7.7.7.7")
+        mock_hits.return_value = [make_ioc("7.7.7.7")]
+
+        def failing_scoring(iocs):
+            # a write made by the scoring must be rolled back with it
+            IOC.objects.create(name="9.9.9.9", type="ip")
+            # a real database error aborts the transaction unless the savepoint is rolled back
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT * FROM table_that_does_not_exist")
+
+        mock_scores_cls.return_value.score_only.side_effect = failing_scoring
+
+        with self.assertLogs("greedybear.process_event", level="ERROR") as logs:
+            process_incoming_event(self.api_source.id, self.batch.task_id)
+
+        self.batch.refresh_from_db()
+        self.assertEqual(self.batch.status, "completed")
+        self.assertEqual(self.batch.ioc_count, 1)
+        self.assertEqual(self.batch.last_error, "")
+        self.assertTrue(IOC.objects.filter(name="7.7.7.7").exists())
+        self.assertFalse(IOC.objects.filter(name="9.9.9.9").exists())
+        self.assertTrue(RawEvent.objects.get(batch=self.batch).processed)
+        self.assertTrue(any("Scoring failed" in line for line in logs.output), msg=logs.output)
 
     @patch("greedybear.process_event._normalize_raw_event_to_hit", side_effect=InvalidHitError("no source address"))
     def test_eliminated_raise_all_events_invalid_graceful_return(self, mock_normalize):

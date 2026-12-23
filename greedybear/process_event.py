@@ -406,8 +406,14 @@ def process_incoming_event(source_id: int, task_id: str) -> None:
 
             # score
             if processed_iocs:
-                UpdateScores().score_only(processed_iocs)
-                logger.info(f"[task={task_id}] Scoring complete")
+                try:
+                    # A failed scoring is not worth losing the batch's IOCs for: the savepoint
+                    # only undoes the score updates, and the next full scoring run fixes them.
+                    with transaction.atomic():
+                        UpdateScores().score_only(processed_iocs)
+                    logger.info(f"[task={task_id}] Scoring complete")
+                except Exception:
+                    logger.exception(f"[task={task_id}] Scoring failed, keeping the batch's IOCs")
 
             RawEvent.objects.filter(batch=batch, processed=False).update(processed=True)
 
