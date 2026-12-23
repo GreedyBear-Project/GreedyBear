@@ -13,10 +13,7 @@ import {
   ComposedChart,
 } from "recharts";
 import { format } from "date-fns";
-import {
-  getRandomColorsArray,
-  useTimePickerStore,
-} from "../../common/gb-ui/index";
+import { useTimePickerStore } from "../../common/gb-ui/index";
 import {
   FEEDS_STATISTICS_SOURCES_URI,
   FEEDS_STATISTICS_DOWNLOADS_URI,
@@ -40,8 +37,21 @@ const TOOLTIP_STYLE = {
   borderRadius: 5,
 };
 
-// constants
-const colors = getRandomColorsArray(30, true);
+const FEED_TYPE_PALETTE_SIZE = 64;
+const GOLDEN_ANGLE = 137.508;
+const LIGHTNESS_LEVELS = [70, 55, 80];
+
+// Generate a fixed palette of dissimilar colors using golden-angle hue spacing
+// and alternating lightness levels so neighboring entries stay distinguishable.
+export function generateFeedTypeColors(count = FEED_TYPE_PALETTE_SIZE) {
+  return Array.from({ length: count }, (_, i) => {
+    const hue = Math.round(i * GOLDEN_ANGLE) % 360;
+    const lightness = LIGHTNESS_LEVELS[i % LIGHTNESS_LEVELS.length];
+    return `hsla(${hue},70%,${lightness}%,0.8)`;
+  });
+}
+
+export const FEED_TYPE_COLORS = generateFeedTypeColors();
 
 /**
  * Shared chart skeleton: handles loading / empty / error states and renders a
@@ -203,7 +213,7 @@ export const FeedsTypesChart = React.memo(() => {
         key={dKey}
         dataKey={(row) => row.counts?.[dKey] ?? 0}
         name={dKey}
-        fill={colors[i]}
+        fill={FEED_TYPE_COLORS[i % FEED_TYPE_COLORS.length]}
       />
     ));
   }, [data]);

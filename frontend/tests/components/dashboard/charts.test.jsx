@@ -9,6 +9,7 @@ import {
   EnrichmentSourcesChart,
   EnrichmentRequestsChart,
   FeedsTypesChart,
+  FEED_TYPE_COLORS,
 } from "../../../src/components/dashboard/utils/charts";
 
 import {
@@ -25,7 +26,6 @@ vi.mock("axios");
 
 vi.mock("../../../src/components/common/gb-ui/index", () => ({
   useTimePickerStore: () => ({ range: "7d", dateFormat: "yyyy-MM-dd" }),
-  getRandomColorsArray: (n) => Array(n).fill("#aabbcc"),
 }));
 
 vi.mock("recharts", async (importOriginal) => {
@@ -49,7 +49,9 @@ vi.mock("recharts", async (importOriginal) => {
       </div>
     ),
     BarChart: ({ children }) => <div data-testid="bar-chart">{children}</div>,
-    Bar: ({ dataKey, name }) => <div data-testid={`bar-${name ?? dataKey}`} />,
+    Bar: ({ dataKey, name, fill }) => (
+      <div data-testid={`bar-${name ?? dataKey}`} data-fill={fill} />
+    ),
     Area: ({ dataKey }) => <div data-testid={`area-${dataKey}`} />,
     XAxis: () => null,
     YAxis: () => null,
@@ -300,6 +302,78 @@ describe("Charts Components", () => {
     render(<FeedsTypesChart />);
     await waitFor(() =>
       expect(screen.getByTestId("bar-date")).toBeInTheDocument(),
+    );
+  });
+
+  test("FEED_TYPE_COLORS contains 64 unique valid hsla colors", () => {
+    expect(FEED_TYPE_COLORS).toHaveLength(64);
+    expect(new Set(FEED_TYPE_COLORS).size).toBe(64);
+    for (const color of FEED_TYPE_COLORS) {
+      const match = color.match(/^hsla\((\d+),70%,(\d+)%,0\.8\)$/);
+      expect(match).not.toBeNull();
+      const hue = Number(match[1]);
+      expect(hue).toBeGreaterThanOrEqual(0);
+      expect(hue).toBeLessThan(360);
+    }
+  });
+
+  test("FeedsTypesChart uses consistent sorted-index colors", async () => {
+    axios.get.mockResolvedValue({ data: ONE_DAY_TYPES });
+    const first = render(<FeedsTypesChart />);
+    await waitFor(() =>
+      expect(screen.getByTestId("bar-cowrie")).toBeInTheDocument(),
+    );
+    expect(screen.getByTestId("bar-cowrie")).toHaveAttribute(
+      "data-fill",
+      FEED_TYPE_COLORS[0],
+    );
+    expect(screen.getByTestId("bar-honeytrap")).toHaveAttribute(
+      "data-fill",
+      FEED_TYPE_COLORS[1],
+    );
+    expect(FEED_TYPE_COLORS[0]).not.toBe(FEED_TYPE_COLORS[1]);
+    first.unmount();
+
+    clearWidgetDataCache();
+    axios.get.mockResolvedValue({ data: ONE_DAY_TYPES });
+    render(<FeedsTypesChart />);
+    await waitFor(() =>
+      expect(screen.getByTestId("bar-cowrie")).toBeInTheDocument(),
+    );
+    expect(screen.getByTestId("bar-cowrie")).toHaveAttribute(
+      "data-fill",
+      FEED_TYPE_COLORS[0],
+    );
+    expect(screen.getByTestId("bar-honeytrap")).toHaveAttribute(
+      "data-fill",
+      FEED_TYPE_COLORS[1],
+    );
+  });
+
+  test("FeedsTypesChart wraps colors beyond 64 feed types", async () => {
+    const counts = Object.fromEntries(
+      Array.from({ length: 70 }, (_, i) => [
+        `hp-${String(i).padStart(2, "0")}`,
+        i + 1,
+      ]),
+    );
+    axios.get.mockResolvedValue({ data: [{ date: "2024-01-01", counts }] });
+    render(<FeedsTypesChart />);
+    await waitFor(() =>
+      expect(screen.getByTestId("bar-hp-00")).toBeInTheDocument(),
+    );
+    for (let i = 0; i < 70; i++) {
+      const bar = screen.getByTestId(`bar-hp-${String(i).padStart(2, "0")}`);
+      expect(bar.getAttribute("data-fill")).toMatch(
+        /^hsla\(\d+,70%,\d+%,0\.8\)$/,
+      );
+    }
+    const firstColor = screen
+      .getByTestId("bar-hp-00")
+      .getAttribute("data-fill");
+    expect(screen.getByTestId("bar-hp-64")).toHaveAttribute(
+      "data-fill",
+      firstColor,
     );
   });
 });
