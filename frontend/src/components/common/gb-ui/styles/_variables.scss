@@ -240,10 +240,12 @@ $table-border-width: 1px;
 // pagination
 $pagination-active-color: $info;
 $pagination-hover-color: $info;
+$pagination-focus-color: $info;
 $pagination-disabled-color: $text-muted-color;
 $pagination-bg: $darker;
 $pagination-active-bg: tint-color($pagination-bg, 9%);
 $pagination-hover-bg: tint-color($pagination-bg, 6%);
+$pagination-focus-bg: color.mix(#fff, $pagination-bg, 6%);
 $pagination-disabled-bg: $pagination-bg;
 $pagination-border-width: 0;
 $pagination-border-radius-sm: 0;
