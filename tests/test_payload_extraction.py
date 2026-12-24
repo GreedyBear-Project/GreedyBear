@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, Mock, patch
 from urllib.parse import urlsplit
 
 import requests
+from django.db import DatabaseError
 from django.test import override_settings
 from django.utils import timezone
 
@@ -453,6 +454,90 @@ class TestPayloadExtractionJob(CustomTestCase):
         smaller = HoneypotPayload.objects.get(sha256="b" * 64)
         self.assertTrue(smaller.payload_file)
         self.assertEqual(smaller.size, 2)
+
+    @override_settings(TPOT_PAYLOAD_SERVER_URL="http://payload-server:8000", TPOT_PAYLOAD_SERVER_API_KEY="", MAX_QUARANTINE_SIZE_GB=0.001)
+    @patch("greedybear.cronjobs.payload_extraction.PayloadExtractionJob._quarantine_usage_bytes")
+    @patch("greedybear.cronjobs.payload_extraction.HttpClient")
+    def test_failed_save_leaves_no_file_in_quarantine(self, mock_http_class, mock_usage):
+        """If saving the file name fails, the payload file is not left behind in quarantine."""
+        real_save = HoneypotPayload.save
+
+        def save_failing_with_file(payload, *args, **kwargs):
+            if payload.payload_file:
+                raise DatabaseError("db down")
+            return real_save(payload, *args, **kwargs)
+
+        listing = [{"sha256": "a" * 64, "locator": "cowrie/aaa"}]
+        with patch.object(HoneypotPayload, "save", save_failing_with_file):
+            self._run_with_quota_left(mock_http_class, mock_usage, listing, [download_response(b"\xde\xad")], remaining=4)
+
+        self.assertEqual(self._quarantine_files(), [])
+        self.assertFalse(HoneypotPayload.objects.filter(sha256="a" * 64, size=2).exists())
+
+    @override_settings(TPOT_PAYLOAD_SERVER_URL="http://payload-server:8000", TPOT_PAYLOAD_SERVER_API_KEY="", MAX_QUARANTINE_SIZE_GB=0.001)
+    @patch("greedybear.cronjobs.payload_extraction.PayloadExtractionJob._quarantine_usage_bytes")
+    @patch("greedybear.cronjobs.payload_extraction.HttpClient")
+    def test_failed_rename_rolls_back_and_keeps_metadata(self, mock_http_class, mock_usage):
+        """If the file cannot be moved into place, the row is rolled back and the payload is kept as metadata."""
+        listing = [{"sha256": "a" * 64, "locator": "cowrie/aaa"}]
+        with patch.object(Path, "replace", side_effect=OSError("rename failed")):
+            self._run_with_quota_left(mock_http_class, mock_usage, listing, [download_response(b"\xde\xad")], remaining=4)
+
+        obj = HoneypotPayload.objects.get(sha256="a" * 64)
+        self.assertFalse(obj.payload_file)
+        self.assertIsNone(obj.size)
+        self.assertEqual(self._locator("a" * 64), "cowrie/aaa")
+        self.assertEqual(self._quarantine_files(), [])
+
+    @override_settings(TPOT_PAYLOAD_SERVER_URL="http://payload-server:8000", TPOT_PAYLOAD_SERVER_API_KEY="", MAX_QUARANTINE_SIZE_GB=0.001)
+    @patch("greedybear.cronjobs.payload_extraction.PayloadExtractionJob._quarantine_usage_bytes")
+    @patch("greedybear.cronjobs.payload_extraction.HttpClient")
+    def test_storage_error_stores_rest_of_batch_as_metadata(self, mock_http_class, mock_usage):
+        """A write error stops the downloads, and every remaining payload is kept as metadata."""
+        listing = [
+            {"sha256": "a" * 64, "locator": "cowrie/aaa"},
+            {"sha256": "b" * 64, "locator": "cowrie/bbb"},
+        ]
+        with patch.object(PayloadExtractionJob, "_read_limited", side_effect=OSError(28, "No space left on device")):
+            mock_client = self._run_with_quota_left(mock_http_class, mock_usage, listing, [download_response(b"\xde\xad")], remaining=4)
+
+        # The metadata request and the first download, nothing after the error.
+        self.assertEqual(mock_client.get.call_count, 2)
+        for sha256, locator in (("a" * 64, "cowrie/aaa"), ("b" * 64, "cowrie/bbb")):
+            self.assertFalse(HoneypotPayload.objects.get(sha256=sha256).payload_file)
+            self.assertEqual(self._locator(sha256), locator)
+        self.assertEqual(self._quarantine_files(), [])
+
+    @override_settings(TPOT_PAYLOAD_SERVER_URL="http://payload-server:8000", TPOT_PAYLOAD_SERVER_API_KEY="", MAX_QUARANTINE_SIZE_GB=0.001)
+    @patch("greedybear.cronjobs.payload_extraction.PayloadExtractionJob._quarantine_usage_bytes")
+    @patch("greedybear.cronjobs.payload_extraction.HttpClient")
+    def test_unreadable_quarantine_stores_batch_as_metadata(self, mock_http_class, mock_usage):
+        """If the quarantine usage cannot be read, nothing is downloaded and the batch is kept as metadata."""
+        mock_client = MagicMock()
+        mock_http_class.return_value.__enter__ = Mock(return_value=mock_client)
+        mock_http_class.return_value.__exit__ = Mock(return_value=False)
+        mock_metadata_resp = Mock()
+        mock_metadata_resp.json.return_value = [{"sha256": "a" * 64, "locator": "cowrie/aaa"}]
+        mock_client.get.return_value = mock_metadata_resp
+        mock_usage.side_effect = PermissionError("permission denied")
+
+        self.job.run()
+
+        self.assertEqual(mock_client.get.call_count, 1)
+        self.assertFalse(HoneypotPayload.objects.get(sha256="a" * 64).payload_file)
+        self.assertEqual(self._locator("a" * 64), "cowrie/aaa")
+
+    def test_quarantine_usage_skips_files_removed_while_counting(self):
+        """A file that disappears between listing and stat is not counted and does not raise."""
+        with TemporaryDirectory() as quarantine_dir:
+            (Path(quarantine_dir) / "kept.vir").write_bytes(b"\x00" * 3)
+            gone = Path(quarantine_dir) / "gone.part"
+            with (
+                override_settings(QUARANTINE_DIR=quarantine_dir),
+                patch.object(Path, "iterdir", return_value=[gone, Path(quarantine_dir) / "kept.vir"]),
+                patch.object(Path, "is_file", return_value=True),
+            ):
+                self.assertEqual(self.job._quarantine_usage_bytes(), 3)
 
     def test_metadata_only_skips_payload_without_locator(self):
         """A payload with no locator can never be fetched, so no row is written."""

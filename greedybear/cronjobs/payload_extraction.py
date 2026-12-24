@@ -2,6 +2,7 @@
 # See the file 'LICENSE' for copying permission.
 
 import os
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -11,6 +12,7 @@ from typing import BinaryIO
 
 import requests
 from django.conf import settings
+from django.db import transaction
 
 from greedybear.cronjobs.base import Cronjob
 from greedybear.cronjobs.exceptions import PayloadServerError, RecoverableError
@@ -28,6 +30,7 @@ class _DownloadStatus(Enum):
     FAILED = "failed"
     SOURCE_UNREACHABLE = "source_unreachable"
     TOO_LARGE = "too_large"
+    STORAGE_ERROR = "storage_error"
 
 
 @dataclass(frozen=True)
@@ -264,7 +267,12 @@ class PayloadExtractionJob(Cronjob):
         deferred_count = 0
         for index, payload_meta in enumerate(new_payloads):
             # Check disk usage before each download.
-            remaining_bytes = max_size_bytes - self._quarantine_usage_bytes()
+            try:
+                remaining_bytes = max_size_bytes - self._quarantine_usage_bytes()
+            except OSError:
+                self.log.exception("Could not read the quarantine directory. Storing remaining payload(s) as metadata only.")
+                deferred_count += self._store_metadata_only(new_payloads[index:], source)
+                break
             if remaining_bytes <= 0:
                 self.log.error(f"Quarantine directory has reached the {settings.MAX_QUARANTINE_SIZE_GB} GB limit. Stopping downloads.")
                 # Record what we did not get to. Every payload shows up in exactly
@@ -278,6 +286,10 @@ class PayloadExtractionJob(Cronjob):
                 downloaded += 1
             elif status is _DownloadStatus.SOURCE_UNREACHABLE:
                 self.log.warning(f"Source {source} unreachable during download. Storing remaining payload(s) as metadata only.")
+                deferred_count += self._store_metadata_only(new_payloads[index:], source)
+                break
+            elif status is _DownloadStatus.STORAGE_ERROR:
+                self.log.error("Could not write to the quarantine directory. Storing remaining payload(s) as metadata only.")
                 deferred_count += self._store_metadata_only(new_payloads[index:], source)
                 break
             elif status in (_DownloadStatus.FAILED, _DownloadStatus.TOO_LARGE):
@@ -368,7 +380,13 @@ class PayloadExtractionJob(Cronjob):
         quarantine_path = Path(settings.QUARANTINE_DIR)
         if not quarantine_path.is_dir():
             return 0
-        return sum(f.stat().st_size for f in quarantine_path.iterdir() if f.is_file())
+        total = 0
+        for f in quarantine_path.iterdir():
+            # Another run may remove its .part file while we are counting.
+            with suppress(FileNotFoundError):
+                if f.is_file():
+                    total += f.stat().st_size
+        return total
 
     def _observation(self, payload_obj: HoneypotPayload, source: PayloadSource, payload_meta: dict) -> PayloadObservation:
         """
@@ -477,8 +495,12 @@ class PayloadExtractionJob(Cronjob):
 
         # The partial file stays inside the quarantine dir, live malware should never sit anywhere else.
         storage = HoneypotPayload._meta.get_field("payload_file").storage  # ty: ignore[unresolved-attribute]
-        Path(storage.location).mkdir(parents=True, exist_ok=True)
-        fd, name = mkstemp(dir=storage.location, suffix=".part")
+        try:
+            Path(storage.location).mkdir(parents=True, exist_ok=True)
+            fd, name = mkstemp(dir=storage.location, suffix=".part")
+        except OSError:
+            self.log.exception(f"Could not create a file in quarantine for payload {sha256[:12]}…")
+            return _DownloadStatus.STORAGE_ERROR
         partial_path = Path(name)
         try:
             with os.fdopen(fd, "wb") as partial:
@@ -498,6 +520,11 @@ class PayloadExtractionJob(Cronjob):
             if size is None:
                 self.log.warning(f"Payload {sha256[:12]}… does not fit in the {max_bytes} bytes left in quarantine, download stopped.")
                 return _DownloadStatus.TOO_LARGE
+
+            filename = f"{sha256}.vir"
+            if storage.file_permissions_mode is not None:
+                partial_path.chmod(storage.file_permissions_mode)
+
             # Create the database record, or upgrade an existing hash-only stub with
             # the real file and fresh metadata.
             payload = HoneypotPayload(
@@ -507,16 +534,18 @@ class PayloadExtractionJob(Cronjob):
                 mime_type=payload_meta.get("mime_type", ""),
                 size=size,
             )
-            payload_obj, created = self.payload_repo.upsert_downloaded_payload(payload)
-
-            filename = f"{sha256}.vir"
-            if storage.file_permissions_mode is not None:
-                partial_path.chmod(storage.file_permissions_mode)
-            partial_path.replace(storage.path(filename))
-            payload_obj.payload_file.name = filename
-            payload_obj.save()
+            with transaction.atomic():
+                payload_obj, created = self.payload_repo.upsert_downloaded_payload(payload)
+                payload_obj.payload_file.name = filename
+                payload_obj.save()
+                # Renamed last, so a failed save never leaves a file behind and a failed rename rolls the row back.
+                partial_path.replace(storage.path(filename))
+        except OSError:
+            self.log.exception(f"Could not store payload {sha256[:12]}… in quarantine")
+            return _DownloadStatus.STORAGE_ERROR
         finally:
-            partial_path.unlink(missing_ok=True)
+            with suppress(OSError):
+                partial_path.unlink(missing_ok=True)
 
         if created:
             self.log.info(f"Stored new payload {sha256[:12]}… ({size} bytes) from {source}.")
