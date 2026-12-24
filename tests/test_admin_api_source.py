@@ -122,3 +122,76 @@ class APISourceAdminDeletionTests(TestCase):
         response = client.post(EVENTS_URL, {"events": [valid_event(self.sensor.pk)]}, format="json")
         self.assertEqual(response.status_code, 403)
         self.assertIn("locked", response.data["error"])
+
+
+class APISourceAdminReactivationTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.admin = get_user_model().objects.create_superuser(username="reactivation-admin")
+        cls.owner = make_user(username="reactivation-owner")
+        cls.source = make_api_source(cls.owner)
+
+    def setUp(self):
+        self.client.force_login(self.admin)
+        self.change_url = reverse(
+            "admin:greedybear_apisource_change",
+            args=[self.source.pk],
+        )
+
+    def update_source(self, active, count):
+        self.source.is_active = active
+        self.source.invalid_event_count = count
+        self.source.save()
+
+    def save_source(self, active, name=None):
+        data = {
+            "user": self.owner.pk,
+            "name": name or self.source.name,
+        }
+
+        if active:
+            data["is_active"] = "on"
+
+        return self.client.post(self.change_url, data)
+
+    def test_reactivation_resets_invalid_event_count(self):
+        self.update_source(active=False, count=10)
+
+        response = self.save_source(active=True)
+
+        self.assertEqual(response.status_code, 302)
+        self.source.refresh_from_db()
+        self.assertTrue(self.source.is_active)
+        self.assertEqual(self.source.invalid_event_count, 0)
+
+    def test_editing_active_source_preserves_invalid_event_count(self):
+        self.update_source(active=True, count=5)
+
+        response = self.save_source(active=True, name="Renamed source")
+
+        self.assertEqual(response.status_code, 302)
+        self.source.refresh_from_db()
+        self.assertTrue(self.source.is_active)
+        self.assertEqual(self.source.name, "Renamed source")
+        self.assertEqual(self.source.invalid_event_count, 5)
+
+    def test_editing_inactive_source_preserves_invalid_event_count(self):
+        self.update_source(active=False, count=10)
+
+        response = self.save_source(active=False, name="Renamed source")
+
+        self.assertEqual(response.status_code, 302)
+        self.source.refresh_from_db()
+        self.assertFalse(self.source.is_active)
+        self.assertEqual(self.source.name, "Renamed source")
+        self.assertEqual(self.source.invalid_event_count, 10)
+
+    def test_deactivation_preserves_invalid_event_count(self):
+        self.update_source(active=True, count=5)
+
+        response = self.save_source(active=False)
+
+        self.assertEqual(response.status_code, 302)
+        self.source.refresh_from_db()
+        self.assertFalse(self.source.is_active)
+        self.assertEqual(self.source.invalid_event_count, 5)

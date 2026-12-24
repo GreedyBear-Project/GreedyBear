@@ -347,6 +347,12 @@ class APISourceModelAdmin(GreedyBearModelAdmin):
     search_help_text = "search by source name or username"
     readonly_fields = ["created_at", "last_activity", "invalid_event_count"]
 
+    def save_model(self, request, obj, form, change):
+        """Reset the failure counter when an existing API source is reactivated."""
+        if change and "is_active" in form.changed_data and obj.is_active:
+            obj.invalid_event_count = 0
+        super().save_model(request, obj, form, change)
+
     def delete_view(self, request, object_id, extra_context=None):
         try:
             return super().delete_view(request, object_id, extra_context)
