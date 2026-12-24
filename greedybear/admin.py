@@ -233,7 +233,6 @@ class IOCModelAdmin(GreedyBearModelAdmin):
         "high_credential_reuse",
         "honeypots_display",
         "sensors_display",
-        "ip_reputation",
         "autonomous_system_display",
         "destination_ports_display",
         "protocols_display",
@@ -247,7 +246,6 @@ class IOCModelAdmin(GreedyBearModelAdmin):
         "scanner",
         "payload_request",
         "high_credential_reuse",
-        "ip_reputation",
         "autonomous_system",
     ]
     search_fields = ["name", "related_ioc__name"]

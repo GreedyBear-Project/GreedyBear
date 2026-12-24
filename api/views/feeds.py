@@ -25,7 +25,7 @@ from rest_framework.views import APIView
 from rest_framework.viewsets import ViewSet
 
 from api.authentication import CSRFProtectedCookieTokenAuthentication
-from api.filters import FeedsFilterSet
+from api.filters import FeedsFilterSet, has_ip_reputation
 from api.mixins import CachedResponseMixin, QueryParamValidationMixin, RequestLoggingMixin
 from api.renderers import FeedCSVRenderer, FeedJSONRenderer, FeedNDJSONRenderer, FeedTextRenderer, Stix21Renderer
 from api.serializers import (
@@ -51,7 +51,7 @@ from api.views.utils import (
     save_request_source,
     stream_ioc_objects,
 )
-from greedybear.consts import TRENDING_FEEDS_DATA_VERSION_KEY
+from greedybear.consts import IP_REPUTATION_TAG_KEY, TRENDING_FEEDS_DATA_VERSION_KEY
 from greedybear.cronjobs.repositories import PayloadRepository, TrendingBucketRepository
 from greedybear.cronjobs.trending import build_ranked_attackers
 from greedybear.models import IOC, ShareToken, ViewType
@@ -146,7 +146,10 @@ class BaseFeedView(RequestLoggingMixin, QueryParamValidationMixin, CachedRespons
         iocs = IOC.objects.annotate(value=F("name"))
         iocs = FeedsFilterSet(self.request_params, queryset=iocs, request=self.request).qs
 
-        iocs = iocs.exclude(ip_reputation__in=self.request_params.get("exclude_reputation", [])).distinct()
+        exclude_reputation = self.request_params.get("exclude_reputation", [])
+        if exclude_reputation:
+            iocs = iocs.exclude(has_ip_reputation(exclude_reputation))
+        iocs = iocs.distinct()
 
         if "all" not in self.request_params["feed_type"]:
             type_filter = Q()
@@ -165,6 +168,15 @@ class BaseFeedView(RequestLoggingMixin, QueryParamValidationMixin, CachedRespons
                 tags_json=ArrayAgg(
                     JSONObject(key=F("tags__key"), value=F("tags__value"), source=F("tags__source")),
                     filter=Q(tags__isnull=False),
+                    default=Value([]),
+                    distinct=True,
+                )
+            )
+        elif self.request_params["format"] == "stix21":
+            iocs = iocs.annotate(
+                ip_reputations=ArrayAgg(
+                    "tags__value",
+                    filter=Q(tags__key=IP_REPUTATION_TAG_KEY),
                     default=Value([]),
                     distinct=True,
                 )

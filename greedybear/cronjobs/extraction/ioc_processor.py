@@ -3,6 +3,7 @@ import logging
 from greedybear.consts import PAYLOAD_REQUEST, SCANNER
 from greedybear.cronjobs.extraction.utils import is_whatsmyip_domain
 from greedybear.cronjobs.repositories import IocRepository, SensorRepository
+from greedybear.cronjobs.repositories.tag import TagRepository
 from greedybear.models import IOC, IocType, WhatsMyIPDomain
 from greedybear.utils import normalize_ip
 
@@ -15,17 +16,19 @@ class IocProcessor:
     from T-Pot. Uses injected repositories for data access.
     """
 
-    def __init__(self, ioc_repo: IocRepository, sensor_repo: SensorRepository):
+    def __init__(self, ioc_repo: IocRepository, sensor_repo: SensorRepository, tag_repo: TagRepository | None = None):
         """
         Initialize the processor with required repositories.
 
         Args:
             ioc_repo: Repository for IOC data access.
             sensor_repo: Repository for sensor data access.
+            tag_repo: Optional repository for tag data access, for testing.
         """
         self.log = logging.getLogger(f"{__name__}.{self.__class__.__name__}")
         self.ioc_repo = ioc_repo
         self.sensor_repo = sensor_repo
+        self.tag_repo = tag_repo if tag_repo is not None else TagRepository()
         self._whatsmyip_domains = set(WhatsMyIPDomain.objects.values_list("domain", flat=True))
 
     def add_ioc(
@@ -79,7 +82,23 @@ class IocProcessor:
         ioc_record.payload_request = ioc_record.payload_request or (attack_type == PAYLOAD_REQUEST)
 
         self.ioc_repo.save(ioc_record)
+        self._add_reputation_tags(ioc_record, ioc)
         return ioc_record
+
+    def _add_reputation_tags(self, ioc_record: IOC, ioc: IOC) -> None:
+        """
+        Write the reputation tags collected during extraction.
+
+        The latest value of each source replaces the stored one.
+        A source without a value in this sighting keeps its stored tag.
+
+        Args:
+            ioc_record: The saved IOC record the tags belong to.
+            ioc: The extracted IOC carrying the tags to add.
+        """
+        reputation_tags = getattr(ioc, "_reputation_tags_to_add", {})
+        for source, reputation in reputation_tags.items():
+            self.tag_repo.set_ip_reputation_tag(ioc_record.pk, source, reputation)
 
     def _merge_iocs(self, existing: IOC, new: IOC) -> IOC:
         """
@@ -106,7 +125,6 @@ class IocProcessor:
         existing.days_seen = sorted(set(existing.days_seen) | set(new.days_seen))
         existing.http_attack_types = sorted(set(existing.http_attack_types + new.http_attack_types))
         existing.high_credential_reuse = existing.high_credential_reuse or new.high_credential_reuse
-        existing.ip_reputation = existing.ip_reputation or new.ip_reputation
         existing.login_attempts += new.login_attempts
 
         # updating autonomous_system fk

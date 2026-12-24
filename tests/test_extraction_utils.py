@@ -4,14 +4,14 @@ from unittest.mock import Mock, patch
 from greedybear.consts import IP
 from greedybear.cronjobs.extraction.hit import Hit
 from greedybear.cronjobs.extraction.utils import (
-    correct_ip_reputation,
+    get_ip_reputation_tags,
     group_valid_hits_by_ip,
     iocs_from_hits,
     is_whatsmyip_domain,
     threatfox_submission,
 )
-from greedybear.enums import IpReputation
-from greedybear.models import MassScanner
+from greedybear.enums import IpReputation, IpReputationSource
+from greedybear.models import MassScanner, TorExitNode
 
 from . import CustomTestCase, ExtractionTestCase
 
@@ -26,22 +26,33 @@ class TestIsWhatsmyipDomain(CustomTestCase):
         self.assertFalse(result)
 
 
-class TestCorrectIpReputationTestCase(CustomTestCase):
-    def test_returns_mass_scanner_when_in_set(self):
-        result = correct_ip_reputation("1.2.3.4", IpReputation.KNOWN_ATTACKER, {"1.2.3.4"})
-        self.assertEqual(result, IpReputation.MASS_SCANNER)
+class TestGetIpReputationTags(CustomTestCase):
+    def test_listbot_value_becomes_listbot_tag(self):
+        result = get_ip_reputation_tags("1.2.3.4", IpReputation.KNOWN_ATTACKER, set(), set())
+        self.assertEqual(result, {IpReputationSource.LISTBOT: IpReputation.KNOWN_ATTACKER})
 
-    def test_returns_original_when_not_in_set(self):
-        result = correct_ip_reputation("1.2.3.4", IpReputation.KNOWN_ATTACKER, {"5.6.7.8"})
-        self.assertEqual(result, IpReputation.KNOWN_ATTACKER)
+    def test_mass_scanner_list_adds_maltrail_tag(self):
+        result = get_ip_reputation_tags("1.2.3.4", "", {"1.2.3.4"}, set())
+        self.assertEqual(result, {IpReputationSource.MALTRAIL: IpReputation.MASS_SCANNER})
 
-    def test_checks_mass_scanner_for_empty_reputation(self):
-        result = correct_ip_reputation("1.2.3.4", "", {"1.2.3.4"})
-        self.assertEqual(result, IpReputation.MASS_SCANNER)
+    def test_tor_list_adds_tor_tag(self):
+        result = get_ip_reputation_tags("1.2.3.4", "", set(), {"1.2.3.4"})
+        self.assertEqual(result, {IpReputationSource.TOR: IpReputation.TOR_EXIT_NODE})
 
-    def test_preserves_other_reputations(self):
-        result = correct_ip_reputation("1.2.3.4", "bot", {"1.2.3.4"})
-        self.assertEqual(result, "bot")
+    def test_sources_do_not_overwrite_each_other(self):
+        result = get_ip_reputation_tags("1.2.3.4", IpReputation.KNOWN_ATTACKER, {"1.2.3.4"}, {"1.2.3.4"})
+        self.assertEqual(
+            result,
+            {
+                IpReputationSource.LISTBOT: IpReputation.KNOWN_ATTACKER,
+                IpReputationSource.MALTRAIL: IpReputation.MASS_SCANNER,
+                IpReputationSource.TOR: IpReputation.TOR_EXIT_NODE,
+            },
+        )
+
+    def test_no_reputation_gives_no_tags(self):
+        result = get_ip_reputation_tags("1.2.3.4", "", {"5.6.7.8"}, {"5.6.7.8"})
+        self.assertEqual(result, {})
 
 
 class TestGroupValidHitsByIp(CustomTestCase):
@@ -236,7 +247,7 @@ class IocsFromHitsTestCase(CustomTestCase):
         ]
         iocs = iocs_from_hits(hits)
         ioc = iocs[0]
-        self.assertEqual(ioc.ip_reputation, "known_attacker")
+        self.assertEqual(ioc._reputation_tags_to_add, {IpReputationSource.LISTBOT: "known_attacker"})
 
     def test_extracts_timestamps(self):
         hits = [
@@ -373,12 +384,22 @@ class IocsFromHitsTestCase(CustomTestCase):
         ioc = iocs[0]
         self.assertEqual(ioc.login_attempts, 3)
 
-    def test_corrects_ip_reputation(self):
+    def test_mass_scanner_list_adds_maltrail_tag(self):
         MassScanner.objects.create(ip_address="8.8.8.8")
         hits = [self._create_hit(src_ip="8.8.8.8", ip_rep=IpReputation.KNOWN_ATTACKER)]
         iocs = iocs_from_hits(hits)
         ioc = iocs[0]
-        self.assertEqual(ioc.ip_reputation, IpReputation.MASS_SCANNER)
+        self.assertEqual(
+            ioc._reputation_tags_to_add,
+            {IpReputationSource.LISTBOT: IpReputation.KNOWN_ATTACKER, IpReputationSource.MALTRAIL: IpReputation.MASS_SCANNER},
+        )
+
+    def test_tor_list_adds_tor_tag(self):
+        TorExitNode.objects.create(ip_address="9.9.9.9")
+        hits = [self._create_hit(src_ip="9.9.9.9")]
+        iocs = iocs_from_hits(hits)
+        ioc = iocs[0]
+        self.assertEqual(ioc._reputation_tags_to_add, {IpReputationSource.TOR: IpReputation.TOR_EXIT_NODE})
 
     def test_empty_hits_returns_empty_list(self):
         iocs = iocs_from_hits([])

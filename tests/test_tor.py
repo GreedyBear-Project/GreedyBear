@@ -4,7 +4,7 @@ import requests
 
 from greedybear.cronjobs.repositories.tor import TorRepository
 from greedybear.cronjobs.tor_exit_nodes import TorExitNodesCron
-from greedybear.enums import IpReputation
+from greedybear.enums import IpReputation, IpReputationSource
 from tests import CustomTestCase
 
 
@@ -49,8 +49,8 @@ class TestTorExitNodesCron(CustomTestCase):
     def setUp(self):
         """Set up test fixtures."""
         self.mock_tor_repo = Mock()
-        self.mock_ioc_repo = Mock()
-        self.cron = TorExitNodesCron(tor_repo=self.mock_tor_repo, ioc_repo=self.mock_ioc_repo)
+        self.mock_tag_repo = Mock()
+        self.cron = TorExitNodesCron(tor_repo=self.mock_tor_repo, tag_repo=self.mock_tag_repo)
 
     @patch("greedybear.cronjobs.tor_exit_nodes.HttpClient.get")
     @patch("greedybear.cronjobs.tor_exit_nodes.is_valid_ipv4")
@@ -73,7 +73,7 @@ class TestTorExitNodesCron(CustomTestCase):
         # Assert
         mock_client_get.assert_called_once_with("https://check.torproject.org/exit-addresses")
         self.assertEqual(self.mock_tor_repo.get_or_create.call_count, 2)
-        self.assertEqual(self.mock_ioc_repo.update_ioc_reputation.call_count, 2)
+        self.mock_tag_repo.add_ip_reputation_tags.assert_called_once_with(IpReputationSource.TOR, ["1.2.3.4", "5.6.7.8"], IpReputation.TOR_EXIT_NODE)
 
     @patch("greedybear.cronjobs.tor_exit_nodes.HttpClient.get")
     def test_run_request_failure(self, mock_client_get):
@@ -84,3 +84,18 @@ class TestTorExitNodesCron(CustomTestCase):
         # Act & Assert
         with self.assertRaises(requests.RequestException):
             self.cron.run()
+
+    @patch("greedybear.cronjobs.tor_exit_nodes.HttpClient.get")
+    @patch("greedybear.cronjobs.tor_exit_nodes.is_valid_ipv4")
+    def test_run_skips_known_nodes(self, mock_is_valid, mock_client_get):
+        """Only nodes added for the first time are tagged, same as before."""
+        mock_response = Mock()
+        mock_response.text = "ExitAddress 1.2.3.4\nExitAddress 5.6.7.8"
+        mock_client_get.return_value = mock_response
+        mock_is_valid.side_effect = [(True, "1.2.3.4"), (True, "5.6.7.8")]
+        # 1.2.3.4 is new, 5.6.7.8 was already in the table
+        self.mock_tor_repo.get_or_create.side_effect = [(Mock(), True), (Mock(), False)]
+
+        self.cron.run()
+
+        self.mock_tag_repo.add_ip_reputation_tags.assert_called_once_with(IpReputationSource.TOR, ["1.2.3.4"], IpReputation.TOR_EXIT_NODE)
