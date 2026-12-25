@@ -3,11 +3,12 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from django.db.models import F
 
+from greedybear.cache import invalidate_ioc_cache
 from greedybear.consts import MASS_SCANNER_DOMAINS
 from greedybear.cronjobs.enrichment.base_enrichment import BaseEnrichmentJob
 from greedybear.cronjobs.repositories import IocRepository
 from greedybear.enums import IpReputation
-from greedybear.models import IOC, IocType
+from greedybear.models import IOC, IocType, Tag
 
 # Number of concurrent DNS lookups.
 THREAD_POOL_SIZE = 20
@@ -49,11 +50,13 @@ class ReverseDNSCron(BaseEnrichmentJob):
         """
         Perform reverse DNS lookups on the most probable scanner candidates.
 
-        1. Select top candidates using behavioral heuristics.
-        2. Resolve PTR records in parallel.
-        3. Store non-empty PTR results as tags.
-        4. Update reputation for IPs matching mass scanner domains.
+        1. Match PTR records stored by earlier runs against mass scanner domains.
+        2. Select top candidates using behavioral heuristics.
+        3. Resolve PTR records in parallel.
+        4. Store non-empty PTR results as tags.
+        5. Update reputation for IPs matching mass scanner domains.
         """
+        self._match_stored_ptrs()
         candidates = self._get_candidates()
 
         if not candidates:
@@ -89,6 +92,21 @@ class ReverseDNSCron(BaseEnrichmentJob):
         # just because those IPs aren't in today's batch.
         created_count = self._write_tags(tag_entries)
         self.log.info(f"Reverse DNS check completed. Checked {len(ptr_results)} IPs, created {created_count} tags, {len(matched_ips)} matched mass scanners")
+
+    def _match_stored_ptrs(self) -> None:
+        """
+        Mark IPs whose stored PTR record matches a mass scanner domain.
+
+        IPs with a stored PTR record are never resolved again, so a domain
+        added to MASS_SCANNER_DOMAINS only reaches them through this check.
+        """
+        stored_ptrs = Tag.objects.filter(source=self.SOURCE_NAME, key="ptr_record", ioc__ip_reputation="").values_list("ioc__name", "value")
+        matched_ips = [ip for ip, ptr in stored_ptrs if self._matches_scanner_domain(ptr)]
+        if matched_ips:
+            updated_count = self.ioc_repo.bulk_update_ioc_reputation(matched_ips, IpReputation.MASS_SCANNER.value)
+            self.log.info(f"Marked {updated_count} IPs as mass scanners from stored PTR records")
+            # run() may return before _write_tags(), which otherwise clears the cache.
+            invalidate_ioc_cache()
 
     def _get_candidates(self):
         """
