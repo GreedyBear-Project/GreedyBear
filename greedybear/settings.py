@@ -9,6 +9,7 @@ from datetime import timedelta
 from ipaddress import ip_address
 from pathlib import Path
 
+from django.conf import global_settings
 from django.core.management.utils import get_random_secret_key
 from elasticsearch import Elasticsearch
 
@@ -20,6 +21,16 @@ SECRET_KEY = os.environ.get("DJANGO_SECRET", None) or get_random_secret_key()
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = os.environ.get("DEBUG", "False") == "True"
+
+# Detect test runs
+TESTING = len(sys.argv) > 1 and sys.argv[1] == "test"
+
+# Use a fast hasher in tests
+if TESTING:
+    PASSWORD_HASHERS = [
+        "django.contrib.auth.hashers.MD5PasswordHasher",
+        *global_settings.PASSWORD_HASHERS,
+    ]
 
 DJANGO_LOG_DIRECTORY = "/var/log/greedybear/django"
 TPOT_PAYLOAD_SERVER_URL = os.environ.get("TPOT_PAYLOAD_SERVER_URL", "")
