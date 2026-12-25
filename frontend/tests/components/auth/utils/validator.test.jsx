@@ -139,6 +139,16 @@ describe("Email", () => {
     const email = "test@test.com";
     expect(EmailValidator(email)).toEqual({});
   });
+  test("Valid email with a long top-level domain", () => {
+    expect(EmailValidator("test@test.studio")).toEqual({});
+    expect(EmailValidator("test@test.technology")).toEqual({});
+  });
+  test("Top-level domain length limit", () => {
+    expect(EmailValidator(`test@test.${"a".repeat(63)}`)).toEqual({});
+    expect(EmailValidator(`test@test.${"a".repeat(64)}`)).toEqual({
+      email: "Invalid email address",
+    });
+  });
   test("Required email", () => {
     const email = "";
     expect(EmailValidator(email)).toEqual({ email: "Required" });
@@ -146,5 +156,9 @@ describe("Email", () => {
   test("Invalid email", () => {
     const email = "test@test";
     expect(EmailValidator(email)).toEqual({ email: "Invalid email address" });
+    const oneLetterTld = "test@test.c";
+    expect(EmailValidator(oneLetterTld)).toEqual({
+      email: "Invalid email address",
+    });
   });
 });

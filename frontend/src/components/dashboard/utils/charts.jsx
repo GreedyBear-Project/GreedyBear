@@ -13,10 +13,7 @@ import {
   ComposedChart,
 } from "recharts";
 import { format } from "date-fns";
-import {
-  getRandomColorsArray,
-  useTimePickerStore,
-} from "../../common/gb-ui/index";
+import { useTimePickerStore } from "../../common/gb-ui/index";
 import {
   FEEDS_STATISTICS_SOURCES_URI,
   FEEDS_STATISTICS_DOWNLOADS_URI,
@@ -29,6 +26,7 @@ import { FEED_COLOR_MAP, ENRICHMENT_COLOR_MAP } from "../../../constants";
 import useWidgetData, {
   normalizeAttackerCountries,
 } from "../../../hooks/useWidgetData";
+import { FeedsTypesTooltip } from "./FeedsTypesTooltip";
 
 const COUNTRY_BAR_COLOR = "#e05252";
 const CHART_HEIGHT = 250;
@@ -39,14 +37,34 @@ const TOOLTIP_STYLE = {
   borderRadius: 5,
 };
 
-// constants
-const colors = getRandomColorsArray(30, true);
+const FEED_TYPE_PALETTE_SIZE = 64;
+const GOLDEN_ANGLE = 137.508;
+const LIGHTNESS_LEVELS = [70, 55, 80];
+
+// Generate a fixed palette of dissimilar colors using golden-angle hue spacing
+// and alternating lightness levels so neighboring entries stay distinguishable.
+export function generateFeedTypeColors(count = FEED_TYPE_PALETTE_SIZE) {
+  return Array.from({ length: count }, (_, i) => {
+    const hue = Math.round(i * GOLDEN_ANGLE) % 360;
+    const lightness = LIGHTNESS_LEVELS[i % LIGHTNESS_LEVELS.length];
+    return `hsla(${hue},70%,${lightness}%,0.8)`;
+  });
+}
+
+export const FEED_TYPE_COLORS = generateFeedTypeColors();
 
 /**
  * Shared chart skeleton: handles loading / empty / error states and renders a
  * ResponsiveContainer
  */
-function ChartSkeleton({ data, loading, error, children }) {
+function ChartSkeleton({
+  data,
+  loading,
+  error,
+  children,
+  reverseStackOrder = false,
+  tooltipProps = undefined,
+}) {
   if (loading) {
     return (
       <div className="d-flex justify-content-center align-items-center py-4 text-muted">
@@ -68,9 +86,13 @@ function ChartSkeleton({ data, loading, error, children }) {
   }
   return (
     <ResponsiveContainer width="100%" height={CHART_HEIGHT}>
-      <ComposedChart data={data} margin={CHART_MARGIN}>
+      <ComposedChart
+        data={data}
+        margin={CHART_MARGIN}
+        reverseStackOrder={reverseStackOrder}
+      >
         <Legend verticalAlign="top" height={40} />
-        <Tooltip contentStyle={TOOLTIP_STYLE} />
+        <Tooltip contentStyle={TOOLTIP_STYLE} {...tooltipProps} />
         <CartesianGrid stroke="#25404b" strokeDasharray="1 1" />
         <XAxis dataKey="date" />
         <YAxis allowDecimals={false} />
@@ -178,20 +200,42 @@ export const FeedsTypesChart = React.memo(() => {
     error,
   } = useWidgetData(FEEDS_STATISTICS_TYPES_URI);
   const data = useChartData(rawData, dateFormat);
+  const chartRef = React.useRef(null);
 
   const bars = React.useMemo(() => {
     if (!data || data.length === 0) return null;
-    // Extract feed type keys from first data point (everything except "date")
-    const feedsTypes = Object.keys(data[0]).filter((k) => k !== "date");
+    // Honeypot names live under counts so a name such as "date" cannot
+    // overwrite the top-level time-bucket value used by the chart.
+    const feedsTypes = Object.keys(data[0].counts ?? {}).sort();
     return feedsTypes.map((dKey, i) => (
-      <Bar stackId="feedtype" key={dKey} dataKey={dKey} fill={colors[i]} />
+      <Bar
+        stackId="feedtype"
+        key={dKey}
+        dataKey={(row) => row.counts?.[dKey] ?? 0}
+        name={dKey}
+        fill={FEED_TYPE_COLORS[i % FEED_TYPE_COLORS.length]}
+      />
     ));
   }, [data]);
 
+  // Bars and tooltip rows are sorted by name; reverse the stack so the bar
+  // reads in tooltip order (top to bottom).
+  // The tooltip is portalled to the body so the card cannot clip it.
   return (
-    <ChartSkeleton data={data} loading={loading} error={error}>
-      {bars}
-    </ChartSkeleton>
+    <div ref={chartRef}>
+      <ChartSkeleton
+        data={data}
+        loading={loading}
+        error={error}
+        reverseStackOrder
+        tooltipProps={{
+          portal: document.body,
+          content: <FeedsTypesTooltip chartRef={chartRef} />,
+        }}
+      >
+        {bars}
+      </ChartSkeleton>
+    </div>
   );
 });
 FeedsTypesChart.displayName = "FeedsTypesChart";

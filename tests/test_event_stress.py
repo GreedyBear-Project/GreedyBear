@@ -8,6 +8,8 @@ from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient
 
+from greedybear.cronjobs.extraction.hit import Hit
+from greedybear.cronjobs.repositories import PayloadRepository
 from greedybear.models import (
     IOC,
     CommandSequence,
@@ -354,14 +356,15 @@ class TestProcessIncomingEventStress(CustomTestCase):
 
     # -- 3b. Atomicity: crash mid-pipeline rolls back ALL 300 IOCs --
 
+    @patch("greedybear.process_event.invalidate_ioc_cache")
     @patch(PATCH_UPDATE_SCORES)
     @patch(PATCH_GET_ATTACK_TYPE, return_value="scanner")
     @patch(PATCH_IOC_PROCESSOR)
     @patch(PATCH_IOCS_FROM_HITS)
-    def test_atomic_rollback_with_300_iocs_on_crash(self, mock_hits, mock_proc_cls, mock_attack, mock_scores_cls):
+    def test_atomic_rollback_with_300_iocs_on_crash(self, mock_hits, mock_proc_cls, mock_attack, mock_scores_cls, mock_invalidate_cache):
         """
-        If UpdateScores crashes after 300 IOCs have been written inside the
-        transaction, the atomic block must roll back every single one.
+        If the last step of the transaction crashes after 300 IOCs have been
+        written, the atomic block must roll back every single one.
         No IOC row must survive in the database.
         """
         batch = self._make_batch("stress-atomic-300")
@@ -384,10 +387,9 @@ class TestProcessIncomingEventStress(CustomTestCase):
         proc.add_ioc.side_effect = side_effect_add_ioc
         mock_proc_cls.return_value = proc
 
-        # Force crash inside UpdateScores (inside the atomic block)
-        scores = MagicMock()
-        scores.score_only.side_effect = RuntimeError("Broker lost connection during scoring!")
-        mock_scores_cls.return_value = scores
+        # Force a crash at the end of the atomic block, after the IOCs were scored
+        # and the RawEvents marked processed. A failed scoring alone keeps the batch.
+        mock_invalidate_cache.side_effect = RuntimeError("Broker lost connection at the end of the batch!")
 
         process_incoming_event(self.api_source.id, batch.task_id)
 
@@ -604,10 +606,10 @@ class TestProcessCommandsStress(CustomTestCase):
     """
 
     def _hit(self, cmd):
-        return {"_command": cmd}
+        return Hit({"_command": cmd})
 
     def _hash(self, cmds):
-        return hashlib.sha256("|".join(cmds).encode()).hexdigest()
+        return hashlib.sha256("\n".join(cmds).encode()).hexdigest()
 
     def test_200_unique_commands_stored_in_order(self):
         """A sequence of 200 unique commands must be stored in exact input order."""
@@ -733,6 +735,7 @@ class TestProcessPayloadHashesStress(CustomTestCase):
         self.user = make_user(username="stress_payload_user")
         self.api_source = make_api_source(self.user, name="StressPayloadSource")
         self.ioc = IOC.objects.create(name="10.0.4.1", type="ip")
+        self.payload_repo = PayloadRepository()
 
     def _sha(self, seed):
         return hashlib.sha256(seed.encode()).hexdigest()
@@ -743,7 +746,7 @@ class TestProcessPayloadHashesStress(CustomTestCase):
     def test_300_unique_hashes_all_linked(self):
         """300 distinct hashes must each create a stub row and link to the IOC."""
         hits = [self._hit(self._sha(f"payload{i}")) for i in range(300)]
-        _process_payload_hashes(self.ioc, hits)
+        _process_payload_hashes(self.payload_repo, self.ioc, hits)
         self.assertEqual(HoneypotPayload.objects.count(), 300)
         self.assertEqual(self.ioc.payloads.count(), 300)
 
@@ -751,14 +754,14 @@ class TestProcessPayloadHashesStress(CustomTestCase):
         """300 hits with the same hash must produce exactly one HoneypotPayload."""
         sha = self._sha("duplicate")
         hits = [self._hit(sha) for _ in range(300)]
-        _process_payload_hashes(self.ioc, hits)
+        _process_payload_hashes(self.payload_repo, self.ioc, hits)
         self.assertEqual(HoneypotPayload.objects.count(), 1)
 
     def test_idempotent_reprocessing_of_300_hashes(self):
         """Calling the function twice with the same 300 hashes must not create duplicates."""
         hits = [self._hit(self._sha(f"p{i}")) for i in range(300)]
-        _process_payload_hashes(self.ioc, hits)
-        _process_payload_hashes(self.ioc, hits)
+        _process_payload_hashes(self.payload_repo, self.ioc, hits)
+        _process_payload_hashes(self.payload_repo, self.ioc, hits)
         self.assertEqual(HoneypotPayload.objects.count(), 300)
         self.assertEqual(self.ioc.payloads.count(), 300)
 
@@ -770,8 +773,8 @@ class TestProcessPayloadHashesStress(CustomTestCase):
         ioc2 = IOC.objects.create(name="10.0.4.2", type="ip")
         hits = [self._hit(self._sha(f"shared{i}")) for i in range(300)]
 
-        _process_payload_hashes(self.ioc, hits)
-        _process_payload_hashes(ioc2, hits)
+        _process_payload_hashes(self.payload_repo, self.ioc, hits)
+        _process_payload_hashes(self.payload_repo, ioc2, hits)
 
         self.assertEqual(HoneypotPayload.objects.count(), 300)
         self.assertEqual(self.ioc.payloads.count(), 300)
@@ -785,8 +788,8 @@ class TestProcessPayloadHashesStress(CustomTestCase):
         lower_hits = [self._hit(self._sha(f"case{i}")) for i in range(300)]
         upper_hits = [self._hit(self._sha(f"case{i}").upper()) for i in range(300)]
 
-        _process_payload_hashes(self.ioc, lower_hits)
-        _process_payload_hashes(self.ioc, upper_hits)
+        _process_payload_hashes(self.payload_repo, self.ioc, lower_hits)
+        _process_payload_hashes(self.payload_repo, self.ioc, upper_hits)
 
         self.assertEqual(HoneypotPayload.objects.count(), 300)
 
@@ -794,5 +797,5 @@ class TestProcessPayloadHashesStress(CustomTestCase):
         """300 hits with empty hash strings must write nothing to the DB."""
         hits = [self._hit("") for _ in range(300)]
         with self.assertNumQueries(0):
-            _process_payload_hashes(self.ioc, hits)
+            _process_payload_hashes(self.payload_repo, self.ioc, hits)
         self.assertEqual(HoneypotPayload.objects.count(), 0)

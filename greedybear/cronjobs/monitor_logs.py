@@ -25,7 +25,9 @@ class MonitorLogs(Cronjob):
         super().__init__()
         self.log_directory = Path(log_directory)
         self.check_window_minutes = check_window_minutes
-        self.logs_to_monitor = ["greedybear", "api", "django", "django_q"]
+        # one entry per "<name>_errors.log" file configured in settings.LOGGING;
+        # authentication_errors.log collects the errors of the authentication and rest_email_auth loggers
+        self.logs_to_monitor = ["greedybear", "api", "django", "django_q", "authentication"]
 
     def run(self):
         """Check error logs for recent modifications and alert via Slack and ntfy."""

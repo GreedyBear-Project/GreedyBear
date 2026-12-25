@@ -1,4 +1,5 @@
 import React from "react";
+import { createPortal } from "react-dom";
 import {
   ComposableMap,
   Geographies,
@@ -10,6 +11,7 @@ import useWidgetData, {
   normalizeAttackerCountries,
 } from "../../hooks/useWidgetData";
 import { IOC_ATTACKER_COUNTRIES_URI } from "../../constants/api";
+import { placeTooltip } from "./utils/tooltipPosition";
 
 const WORLD_ATLAS_GEO_URL = `${import.meta.env.BASE_URL}countries-110m.json`;
 
@@ -90,6 +92,15 @@ export default function AttackOriginMap() {
     name: "",
     count: 0,
   });
+
+  const tooltipRef = React.useRef(null);
+
+  // Place the tooltip next to the cursor, flipping it to the other side
+  // when it would overflow the right or bottom edge of the viewport.
+  React.useLayoutEffect(() => {
+    if (!tooltipRef.current) return;
+    placeTooltip(tooltipRef.current, { x: tooltip.x, y: tooltip.y });
+  }, [tooltip]);
 
   React.useEffect(() => {
     let cancelled = false;
@@ -193,41 +204,45 @@ export default function AttackOriginMap() {
         userSelect: "none",
       }}
     >
-      {/* Tooltip */}
-      {tooltip.visible && (
-        <div
-          style={{
-            position: "fixed",
-            left: tooltip.x + 14,
-            top: tooltip.y - 10,
-            background: "rgba(20,20,32,0.95)",
-            border: "1px solid #444",
-            borderRadius: 6,
-            padding: "6px 10px",
-            pointerEvents: "none",
-            zIndex: 9999,
-            fontSize: 13,
-            color: "#eee",
-            whiteSpace: "nowrap",
-          }}
-        >
-          <strong>{tooltip.name}</strong>
-          {tooltip.count > 0 ? (
-            <>
-              <br />
-              <span style={{ color: "#ff7070" }}>
-                {tooltip.count.toLocaleString()} IOC
-                {tooltip.count !== 1 ? "s" : ""}
-              </span>
-            </>
-          ) : (
-            <>
-              <br />
-              <span style={{ color: "#888" }}>No data</span>
-            </>
-          )}
-        </div>
-      )}
+      {/* Tooltip: rendered in document.body because the grid item that
+          hosts this widget is transformed and clips its overflow, which
+          breaks position: fixed. */}
+      {tooltip.visible &&
+        createPortal(
+          <div
+            ref={tooltipRef}
+            data-testid="map-tooltip"
+            style={{
+              position: "fixed",
+              background: "rgba(20,20,32,0.95)",
+              border: "1px solid #444",
+              borderRadius: 6,
+              padding: "6px 10px",
+              pointerEvents: "none",
+              zIndex: 9999,
+              fontSize: 13,
+              color: "#eee",
+              whiteSpace: "nowrap",
+            }}
+          >
+            <strong>{tooltip.name}</strong>
+            {tooltip.count > 0 ? (
+              <>
+                <br />
+                <span style={{ color: "#ff7070" }}>
+                  {tooltip.count.toLocaleString()} IOC
+                  {tooltip.count !== 1 ? "s" : ""}
+                </span>
+              </>
+            ) : (
+              <>
+                <br />
+                <span style={{ color: "#888" }}>No data</span>
+              </>
+            )}
+          </div>,
+          document.body,
+        )}
 
       {/* Map */}
       <div style={{ overflow: "hidden" }}>

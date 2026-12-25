@@ -8,20 +8,23 @@ from certego_saas.ext.upload import Slack
 from certego_saas.models import User
 from certego_saas.settings import certego_apps_settings
 from django.conf import settings
-from django.core.exceptions import ValidationError
-from django.db import DatabaseError, transaction
+from django.contrib.auth import password_validation
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
 from django.db.models import Q
 from durin.models import AuthToken
 from rest_email_auth import models as rest_email_auth_models
+from rest_email_auth import signals
 from rest_framework import serializers as rfs
 from rest_framework.authtoken.serializers import AuthTokenSerializer
 from slack_sdk.errors import SlackApiError
 
-from greedybear.consts import REGEX_PASSWORD
+from greedybear.regex import REGEX_PASSWORD
 
 from .models import UserProfile
 
 logger = logging.getLogger(__name__)
+
 
 __all__ = [
     "ChangePasswordSerializer",
@@ -30,6 +33,23 @@ __all__ = [
     "RegistrationSerializer",
     "UserProfileSerializer",
 ]
+
+
+def validate_password_policy(password, user=None):
+    """
+    Apply GreedyBear's password policy, shared by registration, password reset and password change.
+
+    The password must match REGEX_PASSWORD (12+ characters, an ASCII letter, no whitespace)
+    and pass Django's AUTH_PASSWORD_VALIDATORS. Pass the user, if known, so Django can also
+    reject passwords too similar to the user's attributes.
+    """
+    if not re.match(REGEX_PASSWORD, password):
+        raise rfs.ValidationError("Invalid password")
+    try:
+        password_validation.validate_password(password, user)
+    except DjangoValidationError as exc:
+        raise rfs.ValidationError(exc.messages) from exc
+    return password
 
 
 class UserProfileSerializer(rfs.ModelSerializer):
@@ -76,25 +96,46 @@ class RegistrationSerializer(rest_email_auth.serializers.RegistrationSerializer)
         return profile
 
     def validate_password(self, password):
-        super().validate_password(password)
+        # The full check needs the other validated fields: see validate().
+        return password
 
-        if re.match(REGEX_PASSWORD, password):
-            return password
-        raise ValidationError("Invalid password")
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        # The user does not exist yet: build an unsaved one from the validated details,
+        # the same values create() saves, so the password is also checked for similarity to them.
+        user = User(**{field: attrs.get(field) for field in ("username", "email", "first_name", "last_name")})
+        try:
+            validate_password_policy(attrs["password"], user)
+        except rfs.ValidationError as exc:
+            raise rfs.ValidationError({"password": exc.detail}) from exc
+        return attrs
 
     def create(self, validated_data):
         validated_data.pop("profile", None)
         validated_data["is_active"] = False
-        user = None
-        try:
-            user = super().create(validated_data)
+        email = validated_data.pop("email")
+        password = validated_data.pop("password")
 
-            # save profile object only if user object was actually saved
-            if getattr(user, "pk", None):
-                self._profile_serializer.save(user=user)
-                user.refresh_from_db()
-        except DatabaseError:
-            transaction.rollback()
+        user = User(**validated_data)
+        user.set_password(password)
+        user.email = email
+
+        existing = rest_email_auth_models.EmailAddress.objects.filter(email=email).first()
+        if existing:
+            # do not leak registered emails: no new user, only a notification
+            existing.send_duplicate_notification()
+            return user
+
+        with transaction.atomic():
+            user.save()
+            email_instance = rest_email_auth_models.EmailAddress.objects.create(email=email, is_primary=True, user=user)
+            self._profile_serializer.save(user=user)
+            confirmation = rest_email_auth_models.EmailConfirmation.objects.create(email=email_instance)
+            # send the verification email only if the whole registration was committed
+            transaction.on_commit(confirmation.send)
+
+        user.refresh_from_db()
+        signals.user_registered.send(sender=self.__class__, user=user)
         return user
 
 
@@ -106,9 +147,9 @@ class EmailVerificationSerializer(rest_email_auth.serializers.EmailVerificationS
             # custom error messages
             err_str = str(exc.detail)
             if "invalid" in err_str:
-                exc.detail = "The provided verification key is invalid or your email address is already verified."
+                exc.detail = "The provided verification key is invalid or your email address is already verified."  # ty: ignore[invalid-assignment]
             if "expired" in err_str:
-                exc.detail = "The provided verification key has expired or your email address is already verified."
+                exc.detail = "The provided verification key has expired or your email address is already verified."  # ty: ignore[invalid-assignment]
             raise
 
     def save(self):
@@ -116,7 +157,7 @@ class EmailVerificationSerializer(rest_email_auth.serializers.EmailVerificationS
         Confirm the email address matching the confirmation key.
         Then mark user as active.
         """
-        user = self._confirmation.email.user
+        user = self._confirmation.email.user  # ty: ignore[unresolved-attribute]  # set by validate_key()
         with transaction.atomic():
             super().save()
 
@@ -139,10 +180,22 @@ class EmailVerificationSerializer(rest_email_auth.serializers.EmailVerificationS
                     channel=certego_apps_settings.DEFAULT_SLACK_CHANNEL,
                 )
             except SlackApiError:
-                slack.log.exception(f"Slack message failed for user(#{user.pk})")
+                logger.exception(f"Slack message failed for user(#{user.pk})")
 
 
 class GreedyBearPasswordResetSerializer(rest_email_auth.serializers.PasswordResetSerializer):
+    def validate_password(self, password):
+        return password
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        user = rest_email_auth_models.PasswordResetToken.objects.select_related("email__user").get(key=attrs["key"]).email.user
+        try:
+            validate_password_policy(attrs["password"], user)
+        except rfs.ValidationError as exc:
+            raise rfs.ValidationError({"password": exc.detail}) from exc
+        return attrs
+
     def save(self):
         with transaction.atomic():
             token = rest_email_auth_models.PasswordResetToken.objects.select_related("email__user").get(key=self.validated_data["key"])
@@ -173,17 +226,24 @@ class LoginSerializer(AuthTokenSerializer):
                 user = User.objects.get(Q(username=login_value) | Q(email__iexact=login_value))
             except User.DoesNotExist:
                 # we do not want to leak info
-                # so just raise the original exception without context
+                # so just raise the original exception without context.
+                # Hash a password anyway, so this takes as long as the case below.
+                User().set_password(attrs.get("password") or "")
                 raise exc from None
             else:
-                # custom error messages
+                # The status messages are only shown once the right password is given,
+                # otherwise anyone could probe which accounts exist and what state they are in.
+                # The password is checked for every existing account, active or not,
+                # so the time taken does not give the account state away either.
+                password_is_right = user.check_password(attrs.get("password") or "")
                 if not user.is_active:
-                    if user.is_email_verified is False:
-                        exc.detail = "Your account is pending email verification."
-                    elif user.approved is None:
-                        exc.detail = "Your account is pending activation by our team."
-                    elif user.approved is False:
-                        exc.detail = "Your account was declined."
+                    if password_is_right:
+                        if user.is_email_verified is False:
+                            exc.detail = "Your account is pending email verification."  # ty: ignore[invalid-assignment]
+                        elif user.approved is None:
+                            exc.detail = "Your account is pending activation by our team."  # ty: ignore[invalid-assignment]
+                        elif user.approved is False:
+                            exc.detail = "Your account was declined."  # ty: ignore[invalid-assignment]
                     logger.info(f"User {user} is not active. Error message: {exc.detail}")
             raise exc from None
 
@@ -202,9 +262,11 @@ class ChangePasswordSerializer(rfs.Serializer):
         return value
 
     def validate_new_password(self, value):
-        if not re.match(REGEX_PASSWORD, value):
-            request = self.context.get("request")
-            if request and hasattr(request, "user"):
-                logger.info(f"'{request.user.username}' has inputted invalid new password.")
-            raise rfs.ValidationError("Invalid new password.")
-        return value
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        try:
+            return validate_password_policy(value, user)
+        except rfs.ValidationError:
+            if user is not None:
+                logger.info(f"'{user.username}' has inputted invalid new password.")
+            raise
