@@ -170,9 +170,10 @@ def get_ioc_type(ioc: str) -> str:
         ioc: IOC name string (IP address or domain).
 
     Returns:
-        IP if the value is a valid IP address (IPv4 or IPv6), DOMAIN otherwise.
+
+        IP if the value is a valid IPv4 or IPv6 address, DOMAIN otherwise.
     """
-    return IP if is_ip_address(ioc.strip()) else DOMAIN
+    return IP if is_ip_address(ioc) else DOMAIN
 
 
 def get_attack_type(ip_hits: Sequence[Mapping]) -> str:

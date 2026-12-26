@@ -3,6 +3,7 @@
 import ipaddress
 
 from django.conf import settings
+from django.db.models import Q
 from django.http import Http404
 from drf_spectacular.utils import OpenApiResponse, extend_schema, extend_schema_view
 from rest_framework import status
@@ -104,10 +105,12 @@ class CowrieSessionView(RequestLoggingMixin, QueryParamValidationMixin, APIView)
         if request_serializer.validated_data["include_similar"]:
             commands = {s.commands for s in sessions if s.commands}
             clusters = {cmd.cluster for cmd in commands if cmd.cluster is not None}
-            related_sessions = CowrieSession.objects.filter(commands__cluster__in=clusters, duration__gt=0).prefetch_related(
-                "source", "commands", "credentials"
-            )
-            sessions = sessions.union(related_sessions)
+            # Use a Q filter instead of .union() so that prefetch_related caches
+            # remain intact and Django does not issue N+1 queries for credentials.
+            sessions = CowrieSession.objects.filter(
+                Q(pk__in=sessions) | Q(commands__cluster__in=clusters),
+                duration__gt=0,
+            ).prefetch_related("source", "commands", "credentials")
 
         data = {}
         if session_id is not None:
@@ -119,8 +122,7 @@ class CowrieSessionView(RequestLoggingMixin, QueryParamValidationMixin, APIView)
 
         unique_commands = {s.commands for s in sessions if s.commands}
         data["commands"] = sorted("\n".join(cmd.commands) for cmd in unique_commands)
-        data["sources"] = sorted({s.source.name for s in sessions}, key=_ip_sort_key)
-        if request_serializer.validated_data["include_credentials"]:
+request_serializer.validated_data["include_credentials"]:
             data["credentials"] = sorted({str(c) for s in sessions for c in s.credentials.all()})
         if request_serializer.validated_data["include_session_data"]:
             data["sessions"] = [
