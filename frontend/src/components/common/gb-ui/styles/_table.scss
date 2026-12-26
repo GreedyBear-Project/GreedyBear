@@ -64,6 +64,7 @@ tr {
 
 .pagination {
   @extend .content-section;
+  flex-wrap: wrap;
   background-color: $pagination-bg !important;
   padding: 0.5rem !important;
   .page-link {

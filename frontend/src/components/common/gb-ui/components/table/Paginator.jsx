@@ -12,24 +12,28 @@ function Paginator(props) {
   const [slice, setSlice] = React.useState(INITIAL_SLICE);
 
   React.useEffect(() => {
-    if (pageIndex + slice > pageOptions.length) {
-      setSlice(INITIAL_SLICE);
-    }
-  }, [pageIndex, pageOptions, slice, setSlice]);
+    setSlice(INITIAL_SLICE);
+  }, [pageIndex, pageOptions.length]);
 
   const numPages = pageOptions.length - 1;
   const lowerSlice = Math.max(pageIndex - INITIAL_SLICE, 0);
-  const upperSlice = Math.min(
-    pageIndex + slice + INITIAL_SLICE,
+  const baseUpperSlice = Math.min(
+    pageIndex + INITIAL_SLICE,
     pageOptions.length,
   );
-  let slicedPages = pageOptions.slice(lowerSlice, pageIndex + INITIAL_SLICE);
-  if (slice > INITIAL_SLICE) {
-    slicedPages = [
-      ...slicedPages,
-      ELLIPSES_TEXT,
-      ...pageOptions.slice(pageIndex + slice, upperSlice),
-    ];
+  const upperSlice = Math.min(pageIndex + slice, pageOptions.length);
+  const lookaheadStart = pageIndex + slice - INITIAL_SLICE;
+
+  // Keep the base window around pageIndex and slide a bounded lookahead
+  // chunk on repeated "load more" clicks so the paginator never grows
+  // without limit.
+  let slicedPages = pageOptions.slice(lowerSlice, baseUpperSlice);
+  if (slice > INITIAL_SLICE && lookaheadStart < upperSlice) {
+    const lookaheadPages = pageOptions.slice(lookaheadStart, upperSlice);
+    slicedPages =
+      lookaheadStart > baseUpperSlice
+        ? [...slicedPages, ELLIPSES_TEXT, ...lookaheadPages]
+        : [...slicedPages, ...lookaheadPages];
   }
 
   return (
@@ -47,13 +51,15 @@ function Paginator(props) {
           key={i}
           disabled={i === ELLIPSES_TEXT}
         >
-          <PaginationLink onClick={() => onPaginate(i)}>
+          <PaginationLink
+            onClick={i === ELLIPSES_TEXT ? undefined : () => onPaginate(i)}
+          >
             {i === ELLIPSES_TEXT ? i : i + 1}
           </PaginationLink>
         </PaginationItem>
       ))}
       {/* ellipses */}
-      {upperSlice < numPages && (
+      {upperSlice < pageOptions.length && (
         <PaginationItem
           title="load more"
           onClick={() => setSlice((s) => s + INITIAL_SLICE)}
