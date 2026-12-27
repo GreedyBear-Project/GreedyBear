@@ -81,6 +81,8 @@ MASS_SCANNER_DOMAINS = frozenset(
     }
 )
 
+# Tag key for IP reputation tags (mass scanner,tor exit,..)
+IP_REPUTATION_TAG_KEY = "ip_reputation"
 
 # we used this const to implement news feature
 RSS_FEED_URL = "https://greedybear-project.github.io/feed.xml"

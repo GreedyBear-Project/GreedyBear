@@ -2,6 +2,7 @@ import socket
 from datetime import date
 from unittest.mock import Mock, patch
 
+from greedybear.consts import IP_REPUTATION_TAG_KEY
 from greedybear.cronjobs.enrichment import reverse_dns as reverse_dns_module
 from greedybear.cronjobs.enrichment.reverse_dns import ReverseDNSCron
 from greedybear.enums import IpReputation
@@ -15,11 +16,7 @@ class TestReverseDNSCron(CustomTestCase):
 
     def setUp(self):
         self.mock_tag_repo = Mock()
-        self.mock_ioc_repo = Mock()
-        self.cron = ReverseDNSCron(
-            tag_repo=self.mock_tag_repo,
-            ioc_repo=self.mock_ioc_repo,
-        )
+        self.cron = ReverseDNSCron(tag_repo=self.mock_tag_repo)
         self.cron.log = Mock()
 
         # Create an IOC matching all behavioral heuristics:
@@ -33,7 +30,6 @@ class TestReverseDNSCron(CustomTestCase):
             number_of_days_seen=3,
             attack_count=10,
             interaction_count=5,
-            ip_reputation="",
             login_attempts=0,
             destination_ports=[],
             related_urls=[],
@@ -46,6 +42,11 @@ class TestReverseDNSCron(CustomTestCase):
     def _mock_resolve(self, ptr_value):
         """Return a side_effect for _resolve_batch that maps every IP to ptr_value."""
         return lambda ips: dict.fromkeys(ips, ptr_value)
+
+    def _written_reputation_tags(self):
+        """Return the ip_reputation entries passed to add_tags."""
+        tag_entries = self.mock_tag_repo.add_tags.call_args[0][1]
+        return [entry for entry in tag_entries if entry["key"] == IP_REPUTATION_TAG_KEY]
 
     def test_eligible_ioc_is_resolved(self):
         """An IOC matching behavioral heuristics should be resolved."""
@@ -67,7 +68,7 @@ class TestReverseDNSCron(CustomTestCase):
 
     def test_skips_ips_with_existing_reputation(self):
         """IPs that already have a reputation should not be checked."""
-        IOC.objects.filter(name=self.candidate_ioc.name).update(ip_reputation=IpReputation.MASS_SCANNER)
+        Tag.objects.create(ioc=self.candidate_ioc, key=IP_REPUTATION_TAG_KEY, value=IpReputation.MASS_SCANNER, source="listbot")
 
         with patch.object(self.cron, "_resolve_batch", side_effect=self._mock_resolve("")) as mock_resolve:
             self.cron.run()
@@ -111,7 +112,7 @@ class TestReverseDNSCron(CustomTestCase):
 
     def test_stores_ptr_as_tag(self):
         """Resolved PTR records should be stored as tags via add_tags."""
-        with patch.object(self.cron, "_resolve_batch", side_effect=self._mock_resolve("scanner.shodan.io")):
+        with patch.object(self.cron, "_resolve_batch", side_effect=self._mock_resolve("host.example.com")):
             self.cron.run()
 
         self.mock_tag_repo.add_tags.assert_called_once()
@@ -119,7 +120,7 @@ class TestReverseDNSCron(CustomTestCase):
         self.assertEqual(source, "rdns")
         self.assertEqual(len(tag_entries), 1)
         self.assertEqual(tag_entries[0]["key"], "ptr_record")
-        self.assertEqual(tag_entries[0]["value"], "scanner.shodan.io")
+        self.assertEqual(tag_entries[0]["value"], "host.example.com")
         self.assertEqual(tag_entries[0]["ioc_id"], self.candidate_ioc.id)
 
     def test_does_not_store_empty_ptr(self):
@@ -132,27 +133,30 @@ class TestReverseDNSCron(CustomTestCase):
         self.assertEqual(len(tag_entries), 0)
 
     def test_updates_reputation_on_scanner_match(self):
-        """Matching PTR should trigger a reputation update to 'mass scanner'."""
-        self.mock_ioc_repo.bulk_update_ioc_reputation.return_value = 1
-
+        """Matching PTR should add a 'mass scanner' reputation tag next to the PTR tag."""
         with patch.object(self.cron, "_resolve_batch", side_effect=self._mock_resolve("probe.censys.io")):
             self.cron.run()
 
-        self.mock_ioc_repo.bulk_update_ioc_reputation.assert_called_with([self.candidate_ioc.name], IpReputation.MASS_SCANNER)
+        source = self.mock_tag_repo.add_tags.call_args[0][0]
+        self.assertEqual(source, "rdns")
+        self.assertEqual(
+            self._written_reputation_tags(),
+            [{"ioc_id": self.candidate_ioc.id, "key": IP_REPUTATION_TAG_KEY, "value": IpReputation.MASS_SCANNER}],
+        )
 
     def test_no_reputation_update_on_non_scanner_ptr(self):
         """Non-scanner PTR records should not cause reputation updates."""
         with patch.object(self.cron, "_resolve_batch", side_effect=self._mock_resolve("mail.google.com")):
             self.cron.run()
 
-        self.mock_ioc_repo.bulk_update_ioc_reputation.assert_not_called()
+        self.assertEqual(self._written_reputation_tags(), [])
 
     def test_no_reputation_update_on_empty_ptr(self):
         """Empty PTR results should not cause reputation updates."""
         with patch.object(self.cron, "_resolve_batch", side_effect=self._mock_resolve("")):
             self.cron.run()
 
-        self.mock_ioc_repo.bulk_update_ioc_reputation.assert_not_called()
+        self.assertEqual(self._written_reputation_tags(), [])
 
     def test_candidates_ordered_by_persistence(self):
         """Most persistent IPs should be checked first."""
@@ -165,7 +169,6 @@ class TestReverseDNSCron(CustomTestCase):
             number_of_days_seen=10,
             attack_count=100,
             interaction_count=50,
-            ip_reputation="",
             login_attempts=0,
             destination_ports=[],
             related_urls=[],
@@ -195,7 +198,6 @@ class TestReverseDNSCron(CustomTestCase):
                 number_of_days_seen=3,
                 attack_count=10,
                 interaction_count=5,
-                ip_reputation="",
                 login_attempts=0,
                 destination_ports=[],
                 related_urls=[],
@@ -229,7 +231,7 @@ class TestReverseDNSCronResolveBatch(CustomTestCase):
     """Tests for _resolve_batch — parallel PTR resolution."""
 
     def setUp(self):
-        self.cron = ReverseDNSCron(tag_repo=Mock(), ioc_repo=Mock())
+        self.cron = ReverseDNSCron(tag_repo=Mock())
 
     @patch("greedybear.cronjobs.enrichment.reverse_dns.socket.gethostbyaddr")
     def test_resolve_batch_returns_results_for_all_ips(self, mock_gethostbyaddr):
@@ -274,7 +276,7 @@ class TestReverseDNSCronResolvePTR(CustomTestCase):
     """Tests for _resolve_ptr method."""
 
     def setUp(self):
-        self.cron = ReverseDNSCron(tag_repo=Mock(), ioc_repo=Mock())
+        self.cron = ReverseDNSCron(tag_repo=Mock())
 
     @patch("greedybear.cronjobs.enrichment.reverse_dns.socket.gethostbyaddr")
     def test_resolve_ptr_success(self, mock_gethostbyaddr):

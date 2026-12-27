@@ -332,7 +332,6 @@ class FeedResponseSerializersTestCase(CustomTestCase):
                 "last_seen": "2023-03-21",
                 "attack_count": "5",
                 "interaction_count": "50",
-                "ip_reputation": IpReputation.KNOWN_ATTACKER,
                 "asn": "8400",
                 "destination_port_count": "14",
                 "login_attempts": "0",
@@ -362,7 +361,6 @@ class FeedResponseSerializersTestCase(CustomTestCase):
             "last_seen": "31-2023-03",
             "attack_count": "0",
             "interaction_count": "0",
-            "ip_reputation": "A" * 64,
             "asn": "8400ABC",
             "destination_port_count": "-1",
             "login_attempts": "-1",
@@ -386,7 +384,6 @@ class FeedResponseSerializersTestCase(CustomTestCase):
             self.assertIn("last_seen", serializer.errors)
             self.assertIn("attack_count", serializer.errors)
             self.assertIn("interaction_count", serializer.errors)
-            self.assertIn("ip_reputation", serializer.errors)
             self.assertIn("asn", serializer.errors)
             self.assertIn("login_attempts", serializer.errors)
             self.assertIn("recurrence_probability", serializer.errors)

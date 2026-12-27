@@ -5,19 +5,19 @@ import requests
 from greedybear.cache import invalidate_ioc_cache
 from greedybear.cronjobs.base import Cronjob
 from greedybear.cronjobs.http_client import HttpClient
-from greedybear.cronjobs.repositories import IocRepository
+from greedybear.cronjobs.repositories.tag import TagRepository
 from greedybear.cronjobs.repositories.tor import TorRepository
-from greedybear.enums import IpReputation
+from greedybear.enums import IpReputation, IpReputationSource
 from greedybear.utils import is_valid_ipv4
 
 
 class TorExitNodesCron(Cronjob):
     """Fetch and store Tor exit node IP addresses from Tor Project."""
 
-    def __init__(self, tor_repo=None, ioc_repo=None):
+    def __init__(self, tor_repo=None, tag_repo=None):
         super().__init__()
         self.tor_repo = tor_repo if tor_repo is not None else TorRepository()
-        self.ioc_repo = ioc_repo if ioc_repo is not None else IocRepository()
+        self.tag_repo = tag_repo if tag_repo is not None else TagRepository()
 
     def run(self) -> None:
         """Fetch Tor exit node IPs from torproject.org and store them."""
@@ -31,6 +31,7 @@ class TorExitNodesCron(Cronjob):
 
             findings = ip_regex.findall(r.text)
 
+            new_tor_ips = []
             for ip_candidate in findings:
                 _, ip_address = is_valid_ipv4(ip_candidate)
                 if ip_address is None:
@@ -40,8 +41,8 @@ class TorExitNodesCron(Cronjob):
                 _, created = self.tor_repo.get_or_create(ip_address)
                 if created:
                     self.log.info(f"Added new Tor exit node {ip_address}")
-                    self.ioc_repo.update_ioc_reputation(ip_address, IpReputation.TOR_EXIT_NODE)
-
+                    new_tor_ips.append(ip_address)
+            self.tag_repo.add_ip_reputation_tags(IpReputationSource.TOR, new_tor_ips, IpReputation.TOR_EXIT_NODE)
             self.log.info("Completed download of Tor exit node list")
             invalidate_ioc_cache()
 

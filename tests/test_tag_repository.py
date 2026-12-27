@@ -1,5 +1,5 @@
 from greedybear.cronjobs.repositories.tag import TagRepository
-from greedybear.models import Tag
+from greedybear.models import IOC, Tag
 from tests import CustomTestCase
 
 
@@ -125,3 +125,86 @@ class TestTagRepository(CustomTestCase):
         self.ioc.delete()
 
         self.assertEqual(Tag.objects.filter(ioc_id=ioc_id).count(), 0)
+
+    def test_add_ip_reputation_tags_tags_known_iocs(self):
+        """Every IP with an IOC gets one ip_reputation tag from the given source."""
+        first = IOC.objects.create(name="10.0.0.1", type="ip")
+        second = IOC.objects.create(name="10.0.0.2", type="ip")
+
+        result = self.repo.add_ip_reputation_tags("maltrail", ["10.0.0.1", "10.0.0.2"], "mass scanner")
+
+        self.assertEqual(result, 2)
+        for ioc in (first, second):
+            tag = Tag.objects.get(ioc=ioc, key="ip_reputation")
+            self.assertEqual((tag.source, tag.value), ("maltrail", "mass scanner"))
+
+    def test_add_ip_reputation_tags_normalizes_ips(self):
+        """An IPv6 address written another way still finds its IOC."""
+        ioc = IOC.objects.create(name="2001:db8::1", type="ip")
+
+        result = self.repo.add_ip_reputation_tags("maltrail", ["2001:DB8:0:0:0:0:0:1"], "mass scanner")
+
+        self.assertEqual(result, 1)
+        self.assertTrue(Tag.objects.filter(ioc=ioc, key="ip_reputation", source="maltrail").exists())
+
+    def test_add_ip_reputation_tags_ignores_unknown_ips(self):
+        """IPs without an IOC are skipped."""
+        known = IOC.objects.create(name="10.0.0.3", type="ip")
+
+        result = self.repo.add_ip_reputation_tags("tor", ["10.0.0.3", "254.254.254.254"], "tor exit")
+
+        self.assertEqual(result, 1)
+        self.assertTrue(Tag.objects.filter(ioc=known, key="ip_reputation", source="tor").exists())
+        self.assertFalse(IOC.objects.filter(name="254.254.254.254").exists())
+
+    def test_add_ip_reputation_tags_does_not_affect_other_iocs(self):
+        """Only the given IPs are tagged."""
+        IOC.objects.create(name="10.0.0.4", type="ip")
+        other = IOC.objects.create(name="10.0.0.5", type="ip")
+
+        self.repo.add_ip_reputation_tags("maltrail", ["10.0.0.4"], "mass scanner")
+
+        self.assertFalse(Tag.objects.filter(ioc=other, key="ip_reputation").exists())
+
+    def test_add_ip_reputation_tags_returns_zero_for_empty_list(self):
+        """An empty list does nothing."""
+        self.assertEqual(self.repo.add_ip_reputation_tags("maltrail", [], "mass scanner"), 0)
+
+    def test_add_ip_reputation_tags_keeps_existing_tag_of_source(self):
+        """A second value from the same source is skipped, so the first one stays."""
+        ioc = IOC.objects.create(name="10.0.0.6", type="ip")
+        Tag.objects.create(ioc=ioc, key="ip_reputation", value="known attacker", source="listbot")
+
+        self.repo.add_ip_reputation_tags("listbot", ["10.0.0.6"], "mass scanner")
+
+        tags = Tag.objects.filter(ioc=ioc, key="ip_reputation", source="listbot")
+        self.assertEqual(list(tags.values_list("value", flat=True)), ["known attacker"])
+
+    def test_set_ip_reputation_tag_creates_tag(self):
+        """An IOC without a tag from this source gets one."""
+        ioc = IOC.objects.create(name="10.0.0.7", type="ip")
+
+        self.repo.set_ip_reputation_tag(ioc.id, "listbot", "known attacker")
+
+        tag = Tag.objects.get(ioc=ioc, key="ip_reputation", source="listbot")
+        self.assertEqual(tag.value, "known attacker")
+
+    def test_set_ip_reputation_tag_replaces_value_of_source(self):
+        """A second value from the same source replaces the first one."""
+        ioc = IOC.objects.create(name="10.0.0.8", type="ip")
+
+        self.repo.set_ip_reputation_tag(ioc.id, "listbot", "known attacker")
+        self.repo.set_ip_reputation_tag(ioc.id, "listbot", "mass scanner")
+
+        tags = Tag.objects.filter(ioc=ioc, key="ip_reputation", source="listbot")
+        self.assertEqual(list(tags.values_list("value", flat=True)), ["mass scanner"])
+
+    def test_set_ip_reputation_tag_leaves_other_sources_alone(self):
+        """Only the tag of the given source changes."""
+        ioc = IOC.objects.create(name="10.0.0.9", type="ip")
+        Tag.objects.create(ioc=ioc, key="ip_reputation", value="mass scanner", source="maltrail")
+
+        self.repo.set_ip_reputation_tag(ioc.id, "listbot", "known attacker")
+
+        self.assertEqual(Tag.objects.get(ioc=ioc, source="maltrail").value, "mass scanner")
+        self.assertEqual(Tag.objects.get(ioc=ioc, source="listbot").value, "known attacker")

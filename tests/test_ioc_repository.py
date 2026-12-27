@@ -4,7 +4,6 @@ from unittest.mock import Mock
 from django.db import IntegrityError, transaction
 
 from greedybear.cronjobs.repositories import IocRepository
-from greedybear.enums import IpReputation
 from greedybear.models import IOC, Honeypot
 
 from . import CustomTestCase
@@ -737,65 +736,3 @@ class TestIocRepositoryCleanup(CustomTestCase):
         deleted_count = self.repo.delete_old_iocs(cutoff)
 
         self.assertEqual(deleted_count, 0)
-
-    def test_update_ioc_reputation_normalizes_ip(self):
-        ioc = IOC.objects.create(name="2001:db8::1", type="ip", ip_reputation="")
-        self.assertTrue(self.repo.update_ioc_reputation("2001:DB8::1", IpReputation.MASS_SCANNER))
-        ioc.refresh_from_db()
-        self.assertEqual(ioc.ip_reputation, IpReputation.MASS_SCANNER)
-
-    def test_bulk_update_ioc_reputation_normalizes_ips(self):
-        ioc = IOC.objects.create(name="2001:db8::1", type="ip", ip_reputation="")
-        result = self.repo.bulk_update_ioc_reputation(["2001:DB8:0:0:0:0:0:1"], IpReputation.MASS_SCANNER.value)
-        self.assertEqual(result, 1)
-        ioc.refresh_from_db()
-        self.assertEqual(ioc.ip_reputation, IpReputation.MASS_SCANNER.value)
-
-    def test_update_ioc_reputation_updates_existing(self):
-        IOC.objects.create(name="1.2.3.4", type="ip", ip_reputation="")
-
-        result = self.repo.update_ioc_reputation("1.2.3.4", IpReputation.MASS_SCANNER)
-
-        self.assertTrue(result)
-        updated = IOC.objects.get(name="1.2.3.4")
-        self.assertEqual(updated.ip_reputation, IpReputation.MASS_SCANNER)
-
-    def test_update_ioc_reputation_returns_false_for_missing(self):
-        result = self.repo.update_ioc_reputation("9.9.9.9", IpReputation.MASS_SCANNER)
-        self.assertFalse(result)
-
-    def test_bulk_update_ioc_reputation_returns_zero_for_empty_list(self):
-        result = self.repo.bulk_update_ioc_reputation([], IpReputation.MASS_SCANNER.value)
-        self.assertEqual(result, 0)
-
-    def test_bulk_update_ioc_reputation_updates_multiple_iocs(self):
-        IOC.objects.create(name="10.0.0.1", type="ip", ip_reputation="")
-        IOC.objects.create(name="10.0.0.2", type="ip", ip_reputation="")
-
-        result = self.repo.bulk_update_ioc_reputation(["10.0.0.1", "10.0.0.2"], IpReputation.MASS_SCANNER.value)
-
-        self.assertEqual(result, 2)
-        self.assertEqual(IOC.objects.get(name="10.0.0.1").ip_reputation, IpReputation.MASS_SCANNER.value)
-        self.assertEqual(IOC.objects.get(name="10.0.0.2").ip_reputation, IpReputation.MASS_SCANNER.value)
-
-    def test_bulk_update_ioc_reputation_ignores_nonexistent_ips(self):
-        IOC.objects.create(name="10.0.0.3", type="ip", ip_reputation="")
-
-        result = self.repo.bulk_update_ioc_reputation(["10.0.0.3", "254.254.254.254"], IpReputation.MASS_SCANNER.value)
-
-        self.assertEqual(result, 1)
-        self.assertEqual(IOC.objects.get(name="10.0.0.3").ip_reputation, IpReputation.MASS_SCANNER.value)
-
-    def test_bulk_update_ioc_reputation_does_not_affect_other_iocs(self):
-        IOC.objects.create(name="10.0.0.4", type="ip", ip_reputation="")
-        IOC.objects.create(name="10.0.0.5", type="ip", ip_reputation="")
-
-        self.repo.bulk_update_ioc_reputation(["10.0.0.4"], IpReputation.MASS_SCANNER.value)
-
-        self.assertEqual(IOC.objects.get(name="10.0.0.4").ip_reputation, IpReputation.MASS_SCANNER.value)
-        self.assertEqual(IOC.objects.get(name="10.0.0.5").ip_reputation, "")
-
-    def test_bulk_update_ioc_reputation_returns_zero_when_none_match(self):
-        # Non-empty list but IPs don't exist in DB
-        result = self.repo.bulk_update_ioc_reputation(["8.8.8.8", "8.8.4.4"], IpReputation.MASS_SCANNER.value)
-        self.assertEqual(result, 0)

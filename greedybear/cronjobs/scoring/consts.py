@@ -13,7 +13,6 @@ NUM_FEATURES = [
 
 CATEGORICAL_FEATURES = [
     "asn",
-    "ip_reputation",
 ]
 
 MULTI_VAL_FEATURES = [

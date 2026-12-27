@@ -207,7 +207,6 @@ class StatisticsIocCacheTestCase(CustomTestCase):
             scanner=True,
             payload_request=True,
             related_urls=[],
-            ip_reputation="",
             destination_ports=[22],
             login_attempts=1,
             recurrence_probability=0.1,

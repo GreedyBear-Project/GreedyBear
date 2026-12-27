@@ -6,7 +6,7 @@ from django.db import models
 from django.db.models.functions import Lower, Now
 from netfields import CidrAddressField, NetManager
 
-from greedybear.consts import SHARE_TOKEN_SALT
+from greedybear.consts import IP_REPUTATION_TAG_KEY, SHARE_TOKEN_SALT
 from greedybear.enums import IpReputation
 from greedybear.settings import AUTH_USER_MODEL
 from greedybear.storage import QuarantineStorage
@@ -197,7 +197,6 @@ class IOC(models.Model):
     related_urls = pg_fields.ArrayField(models.CharField(max_length=900, blank=True), blank=True, default=list)
     http_attack_types = pg_fields.ArrayField(models.CharField(max_length=64, blank=True), blank=True, default=list)
     high_credential_reuse = models.BooleanField(default=False)
-    ip_reputation = models.CharField(max_length=32, blank=True)
     destination_ports = pg_fields.ArrayField(models.IntegerField(), default=list)
     protocols = pg_fields.ArrayField(models.CharField(max_length=50), default=list)
     cves = pg_fields.ArrayField(models.CharField(max_length=50), default=list)
@@ -207,6 +206,7 @@ class IOC(models.Model):
     expected_interactions = models.FloatField(null=True, default=0)
     # helper attributes, not DB fields
     _sensors_to_add: list[Sensor]
+    _reputation_tags_to_add: dict[str, str]
     _seen_honeypots: list[str]
 
     class Meta:
@@ -369,6 +369,13 @@ class Tag(models.Model):
         ]
         constraints = [
             models.UniqueConstraint(fields=["ioc", "source", "key", "value"], name="unique_tag_identity"),
+            # One reputation tag per IOC and source. Partial, so FireHol can keep
+            # several "blocklist" tags from one source on the same IOC.
+            models.UniqueConstraint(
+                fields=["ioc", "source", "key"],
+                condition=models.Q(key=IP_REPUTATION_TAG_KEY),
+                name="unique_ip_reputation_per_source",
+            ),
         ]
 
     def __str__(self):

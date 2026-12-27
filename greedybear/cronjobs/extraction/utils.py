@@ -13,8 +13,8 @@ from greedybear.consts import CVE_FIELD_MAP, PROTOCOL_FIELD_MAP
 from greedybear.cronjobs.extraction.hit import Hit, InvalidHitError
 from greedybear.cronjobs.http_client import HttpClient
 from greedybear.cronjobs.repositories import ASRepository
-from greedybear.enums import IpReputation
-from greedybear.models import IOC, Credential, MassScanner
+from greedybear.enums import IpReputation, IpReputationSource
+from greedybear.models import IOC, Credential, MassScanner, TorExitNode
 from greedybear.regex import REGEX_CVE
 from greedybear.utils import clamp_to_field, get_ioc_type, get_nested_value, is_non_global_ip
 
@@ -50,23 +50,32 @@ def is_whatsmyip_domain(domain: str, whatsmyip_domains: set) -> bool:
     return domain in whatsmyip_domains
 
 
-def correct_ip_reputation(ip: str, ip_reputation: str, mass_scanner_ips: set) -> str:
+def get_ip_reputation_tags(ip: str, listbot_reputation: str, mass_scanner_ips: set, tor_exit_ips: set) -> dict[str, str]:
     """
-    Correct IP reputation based on mass scanner database.
-    Overrides reputation to MASS_SCANNER if the IP is found in the MassScanners table.
-    This is necessary because we have seen mass scanners incorrectly flagged.
+    Collect the IP reputation tags of one IP, one value per source.
+
+    Each source gets its own tag, so they never overwrite each other.
+    The MassScanner and TorExitNode checks catch IPs that were on those
+    lists before they first attacked: the weekly jobs only tag IPs they
+    add for the first time, so they would miss them.
 
     Args:
         ip: IP address to check.
-        ip_reputation: Current reputation string.
+        listbot_reputation: Reputation sent by T-Pot (listbot), may be empty.
         mass_scanner_ips: A set of known mass scanner IPs.
+        tor_exit_ips: A set of known Tor exit node IPs.
 
     Returns:
-        Corrected reputation string.
+        Dict mapping source to reputation value.
     """
-    if (not ip_reputation or ip_reputation == IpReputation.KNOWN_ATTACKER) and ip in mass_scanner_ips:
-        ip_reputation = IpReputation.MASS_SCANNER
-    return ip_reputation
+    reputation_tags = {}
+    if listbot_reputation:
+        reputation_tags[IpReputationSource.LISTBOT] = listbot_reputation
+    if ip in mass_scanner_ips:
+        reputation_tags[IpReputationSource.MALTRAIL] = IpReputation.MASS_SCANNER
+    if ip in tor_exit_ips:
+        reputation_tags[IpReputationSource.TOR] = IpReputation.TOR_EXIT_NODE
+    return reputation_tags
 
 
 def group_valid_hits_by_ip(hits: Sequence[Hit]) -> dict[str, list[Hit]]:
@@ -125,6 +134,13 @@ def iocs_from_hits(hits: Sequence[Hit], allow_non_global: bool = False) -> list[
     # --- Bulk prefetch: MassScanner IPs ---
     mass_scanner_ips = set(
         MassScanner.objects.filter(
+            ip_address__in=all_ips,
+        ).values_list("ip_address", flat=True)
+    )
+
+    # --- Bulk prefetch: Tor exit node IPs ---
+    tor_exit_ips = set(
+        TorExitNode.objects.filter(
             ip_address__in=all_ips,
         ).values_list("ip_address", flat=True)
     )
@@ -192,7 +208,6 @@ def iocs_from_hits(hits: Sequence[Hit], allow_non_global: bool = False) -> list[
             name=ip,
             type=get_ioc_type(ip),
             interaction_count=len(ip_hits),
-            ip_reputation=correct_ip_reputation(ip, next((h.get("ip_rep", "") for h in ip_hits if h.get("ip_rep")), ""), mass_scanner_ips),
             autonomous_system=autonomous_system,
             destination_ports=sorted(dest_ports),
             # every day with a hit, not just the latest: event batches can span several days
@@ -207,6 +222,10 @@ def iocs_from_hits(hits: Sequence[Hit], allow_non_global: bool = False) -> list[
         # We cannot use `ioc.sensors.add()` here because the IOC instance is not yet saved
         # to the database, and Django requires an ID for M2M relationships.
         ioc._sensors_to_add = sensors
+
+        # Same reason: tags need a saved IOC, so add_ioc writes them after the save.
+        listbot_reputation = next((h.get("ip_rep", "") for h in ip_hits if h.get("ip_rep")), "")
+        ioc._reputation_tags_to_add = get_ip_reputation_tags(ip, listbot_reputation, mass_scanner_ips, tor_exit_ips)
 
         if timestamps:
             # already datetimes: get_time parses per hit, so one unparsable

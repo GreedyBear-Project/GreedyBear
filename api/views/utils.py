@@ -82,7 +82,6 @@ JSON_BASE_FIELDS = (
     "payload_request",
     "http_attack_types",
     "high_credential_reuse",
-    "ip_reputation",
     "login_attempts",
     "recurrence_probability",
     "expected_interactions",
@@ -103,7 +102,7 @@ STIX_FIELDS = {
     "last_seen",
     "recurrence_probability",
     "honeypot_names",
-    "ip_reputation",
+    "ip_reputations",
 }
 
 
@@ -234,8 +233,7 @@ def build_stix_bundle(iocs, request=None) -> str:
 
         # Labels
         labels = [hp.lower() for hp in ioc.get("honeypot_names", []) if hp]
-        if ioc.get("ip_reputation"):
-            labels.append(ioc["ip_reputation"])
+        labels.extend(ioc.get("ip_reputations", []))
 
         indicator = Indicator(
             name=value,

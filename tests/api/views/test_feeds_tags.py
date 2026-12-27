@@ -179,9 +179,9 @@ class FeedsTagsTestCase(CustomTestCase):
         self.assertIsNotNone(ioc_1)
         self.assertIsNotNone(ioc_2)
 
-        # ioc has malware + threat_type (2 tags), ioc_2 has confidence_of_abuse (1 tag)
+        # ioc has malware + threat_type (2 tags), ioc_2 has confidence_of_abuse + its ip_reputation tag (2 tags)
         self.assertEqual(len(ioc_1["tags"]), 2)
-        self.assertEqual(len(ioc_2["tags"]), 1)
+        self.assertEqual(len(ioc_2["tags"]), 2)
         ioc_1_keys = {t["key"] for t in ioc_1["tags"]}
         ioc_2_keys = {t["key"] for t in ioc_2["tags"]}
         self.assertNotIn("confidence_of_abuse", ioc_1_keys)

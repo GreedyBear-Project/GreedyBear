@@ -4,7 +4,30 @@ import django_filters
 from django.db.models import Count, Exists, OuterRef, Q, QuerySet
 from django.utils import timezone
 
+from greedybear.consts import IP_REPUTATION_TAG_KEY
 from greedybear.models import IOC, HoneypotPayload, Tag
+
+
+def has_ip_reputation(reputations: list[str]) -> Q:
+    """
+    Build a condition that is true for IOCs with any of the given reputations.
+
+    Uses a subquery instead of a join on tags: the IOC matches if one
+    single tag row has both the ip_reputation key and one of the values,
+    and the result has no duplicate rows. An empty entry stands for
+    IOCs without any reputation tag.
+
+    Args:
+        reputations: Reputation values to look for (e.g., "mass scanner", or "" for none).
+
+    Returns:
+        Condition to use in filter() or exclude().
+    """
+    reputation_tags = Tag.objects.filter(ioc=OuterRef("pk"), key=IP_REPUTATION_TAG_KEY)
+    condition = Q(Exists(reputation_tags.filter(value__in=reputations)))
+    if "" in reputations:
+        condition |= Q(~Exists(reputation_tags))
+    return condition
 
 
 class FeedsFilterSet(django_filters.FilterSet):
@@ -77,7 +100,7 @@ class FeedsFilterSet(django_filters.FilterSet):
 
     def filter_include_reputation(self, queryset: QuerySet, name: str, value: list[str]) -> QuerySet:
         if value:
-            return queryset.filter(ip_reputation__in=value)
+            return queryset.filter(has_ip_reputation(value))
         return queryset
 
     def filter_min_credential_count(self, queryset: QuerySet, name: str, value: int) -> QuerySet:

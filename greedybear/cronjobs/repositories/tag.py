@@ -2,7 +2,9 @@ import logging
 
 from django.db import transaction
 
-from greedybear.models import Tag
+from greedybear.consts import IP_REPUTATION_TAG_KEY
+from greedybear.models import IOC, Tag
+from greedybear.utils import normalize_ip
 
 
 class TagRepository:
@@ -89,6 +91,42 @@ class TagRepository:
         Tag.objects.bulk_create(tags_to_create, batch_size=1000, ignore_conflicts=True)
         self.log.info(f"Added {len(tags_to_create)} tags from source '{source}'")
         return len(tags_to_create)
+
+    def add_ip_reputation_tags(self, source: str, ip_addresses: list[str], reputation: str) -> int:
+        """
+        Add an ip_reputation tag to every known IOC among the given IPs.
+
+        IPs without an IOC are skipped. An IOC that already has an
+        ip_reputation tag from this source keeps it.
+
+        Args:
+            source: Source name (e.g., "maltrail", "tor").
+            ip_addresses: IP addresses to tag.
+            reputation: Reputation value (e.g., "mass scanner").
+
+        Returns:
+            Number of tags passed on to add_tags.
+        """
+        if not ip_addresses:
+            return 0
+        normalized_ips = [normalize_ip(ip) for ip in ip_addresses]
+        ioc_ids = IOC.objects.filter(name__in=normalized_ips).values_list("pk", flat=True)
+        tag_entries = [{"ioc_id": ioc_id, "key": IP_REPUTATION_TAG_KEY, "value": reputation} for ioc_id in ioc_ids]
+        return self.add_tags(source, tag_entries)
+
+    def set_ip_reputation_tag(self, ioc_id: int, source: str, reputation: str) -> None:
+        """
+        Set the ip_reputation tag of one IOC from one source, latest value wins.
+
+        Creates the tag if the IOC has none from this source yet, otherwise
+        replaces its value. Tags from other sources are not touched.
+
+        Args:
+            ioc_id: ID of the IOC to tag.
+            source: Source name (e.g., "listbot").
+            reputation: Reputation value (e.g., "mass scanner").
+        """
+        Tag.objects.update_or_create(ioc_id=ioc_id, source=source, key=IP_REPUTATION_TAG_KEY, defaults={"value": reputation})
 
     def get_tags_by_ioc(self, ioc):
         """

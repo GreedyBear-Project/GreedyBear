@@ -74,7 +74,7 @@ describe("Feeds table details popover", () => {
         destination_port_count: 2,
         login_attempts: 3,
         asn: "AS123",
-        ip_reputation: "benign",
+        tags: [{ key: "ip_reputation", value: "benign", source: "listbot" }],
       },
     };
 
@@ -94,6 +94,9 @@ describe("Feeds table details popover", () => {
     expect(
       await screen.findByText(/Expected Interactions:\s*13/i),
     ).toBeInTheDocument();
+    expect(
+      await screen.findByText(/Reputation:\s*benign \(listbot\)/i),
+    ).toBeInTheDocument();
   });
 
   test("shows country in popover details when country is provided", async () => {
@@ -111,7 +114,6 @@ describe("Feeds table details popover", () => {
         destination_port_count: 1,
         login_attempts: 0,
         asn: "AS456",
-        ip_reputation: "malicious",
         attacker_country: "United States",
       },
     };
@@ -142,7 +144,7 @@ describe("Feeds table details popover", () => {
         destination_port_count: null,
         login_attempts: null,
         asn: null,
-        ip_reputation: null,
+        tags: null,
         attacker_country: null,
       },
     };
@@ -154,5 +156,6 @@ describe("Feeds table details popover", () => {
     await user.click(detailsButton);
 
     expect(await screen.findByText(/Country:\s*-/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Reputation:\s*-/i)).toBeInTheDocument();
   });
 });

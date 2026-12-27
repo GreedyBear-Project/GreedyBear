@@ -14,6 +14,14 @@ const formatPercent = (value) => {
   return `${(Number(value) * 100).toFixed(1)}%`;
 };
 
+// IP reputation arrives as tags, one per source, e.g. "mass scanner (maltrail)".
+const ipReputations = (tags) =>
+  Array.isArray(tags)
+    ? tags
+        .filter((tag) => tag.key === "ip_reputation")
+        .map((tag) => `${tag.value} (${tag.source})`)
+    : [];
+
 // constants
 const feedsTableColumns = [
   {
@@ -78,7 +86,7 @@ const feedsTableColumns = [
         destination_port_count,
         login_attempts,
         asn,
-        ip_reputation,
+        tags,
         attacker_country,
       } = row.original;
       const popoverId = `feeds-details-${row.id}`;
@@ -117,7 +125,7 @@ const feedsTableColumns = [
               <hr className="my-2" />
               <div className="text-muted">Enrichment</div>
               <div>ASN: {asn ?? "-"}</div>
-              <div>Reputation: {ip_reputation || "-"}</div>
+              <div>Reputation: {ipReputations(tags).join(", ") || "-"}</div>
               <div>Country: {attacker_country || "-"}</div>
             </PopoverBody>
           </UncontrolledPopover>

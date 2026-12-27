@@ -67,6 +67,14 @@ const fireholBlocklists = (tags) =>
         .map((tag) => tag.value)
     : [];
 
+// IP reputation arrives as tags, one per source, e.g. "mass scanner (maltrail)".
+const ipReputations = (tags) =>
+  Array.isArray(tags)
+    ? tags
+        .filter((tag) => tag.key === "ip_reputation")
+        .map((tag) => `${tag.value} (${tag.source})`)
+    : [];
+
 export default function EnrichmentLookup() {
   const [result, setResult] = React.useState(null);
   const [showAllHashes, setShowAllHashes] = React.useState(false);
@@ -255,7 +263,7 @@ export default function EnrichmentLookup() {
 
                   <dt className="col-sm-5">IP Reputation:</dt>
                   <dd className="col-sm-7">
-                    {result.ioc.ip_reputation || "N/A"}
+                    {ipReputations(result.ioc.tags).join(", ") || "N/A"}
                   </dd>
 
                   <dt className="col-sm-5">ASN:</dt>

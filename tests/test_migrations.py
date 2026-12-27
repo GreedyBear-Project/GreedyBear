@@ -765,3 +765,75 @@ class TestPayloadObservationMigrationReverse(MigrationTestCase):
         self.assertEqual((sensor_only.locator, sensor_only.mtime), ("dionaea/binaries/bbb", 3.0))
         stub = HoneypotPayload.objects.get(sha256="c" * 64)
         self.assertEqual((stub.locator, stub.mtime), ("", None))
+
+
+@tag("migration")
+class TestMigrateIpReputationToTags(MigrationTestCase):
+    """Tests that IOC.ip_reputation becomes ip_reputation tags with a source picked from the lists."""
+
+    migrate_from = "0077_extractionrun"
+    migrate_to = "0078_migrate_ip_reputation_to_tags"
+
+    def test_source_is_picked_from_the_lists(self):
+        """Tor and mass scanner values get their list as source only if the IP is on that list."""
+        IOC = self.old_state.apps.get_model(self.app_name, "IOC")
+        TorExitNode = self.old_state.apps.get_model(self.app_name, "TorExitNode")
+        MassScanner = self.old_state.apps.get_model(self.app_name, "MassScanner")
+
+        TorExitNode.objects.create(ip_address="1.1.1.1")
+        MassScanner.objects.create(ip_address="2.2.2.2")
+        tor = IOC.objects.create(name="1.1.1.1", type="ip", ip_reputation="tor exit")
+        scanner = IOC.objects.create(name="2.2.2.2", type="ip", ip_reputation="mass scanner")
+        attacker = IOC.objects.create(name="3.3.3.3", type="ip", ip_reputation="known attacker")
+        tor_not_listed = IOC.objects.create(name="4.4.4.4", type="ip", ip_reputation="tor exit")
+
+        new_state = self.apply_tested_migration()
+        Tag = new_state.apps.get_model(self.app_name, "Tag")
+
+        tags = {(t.ioc_id, t.source, t.value) for t in Tag.objects.filter(key="ip_reputation")}
+        self.assertEqual(
+            tags,
+            {
+                (tor.id, "tor", "tor exit"),
+                (scanner.id, "maltrail", "mass scanner"),
+                (attacker.id, "listbot", "known attacker"),
+                (tor_not_listed.id, "listbot", "tor exit"),
+            },
+        )
+
+    def test_empty_reputation_produces_no_tag(self):
+        """An IOC without reputation is left alone."""
+        IOC = self.old_state.apps.get_model(self.app_name, "IOC")
+
+        IOC.objects.create(name="5.5.5.5", type="ip", ip_reputation="")
+
+        new_state = self.apply_tested_migration()
+        Tag = new_state.apps.get_model(self.app_name, "Tag")
+
+        self.assertFalse(Tag.objects.filter(key="ip_reputation").exists())
+
+    def test_duplicate_list_rows_make_one_tag(self):
+        """MassScanner can hold the same IP twice, which must not double the tag."""
+        IOC = self.old_state.apps.get_model(self.app_name, "IOC")
+        MassScanner = self.old_state.apps.get_model(self.app_name, "MassScanner")
+
+        MassScanner.objects.create(ip_address="6.6.6.6")
+        MassScanner.objects.create(ip_address="6.6.6.6")
+        ioc = IOC.objects.create(name="6.6.6.6", type="ip", ip_reputation="mass scanner")
+
+        new_state = self.apply_tested_migration()
+        Tag = new_state.apps.get_model(self.app_name, "Tag")
+
+        self.assertEqual(Tag.objects.filter(ioc_id=ioc.id, key="ip_reputation").count(), 1)
+
+    def test_added_comes_from_last_seen(self):
+        """The tag timestamp is taken from the IOC's last_seen."""
+        IOC = self.old_state.apps.get_model(self.app_name, "IOC")
+
+        seen_at = datetime(2026, 3, 1, 12, 0, 0)
+        ioc = IOC.objects.create(name="7.7.7.7", type="ip", last_seen=seen_at, ip_reputation="known attacker")
+
+        new_state = self.apply_tested_migration()
+        Tag = new_state.apps.get_model(self.app_name, "Tag")
+
+        self.assertEqual(Tag.objects.get(ioc_id=ioc.id, key="ip_reputation").added, seen_at)
