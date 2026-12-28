@@ -460,6 +460,28 @@ class PayloadExtractionJob(Cronjob):
             buffer.write(chunk)
         return size
 
+    def _stream_to_file(self, client: HttpClient, source: PayloadSource, sha256: str, locator: str, file: BinaryIO, max_bytes: int) -> int | _DownloadStatus:
+        """Download a payload into file and return its size, or the status if it could not be downloaded."""
+        download_url = f"{source.url.rstrip('/')}/api/v1/payloads/download/{locator}"
+        headers = self._build_auth_headers(source)
+        try:
+            response = client.get(download_url, timeout=self.DOWNLOAD_TIMEOUT, headers=headers, verify=False, stream=True)
+            try:
+                size = self._read_limited(response, file, max_bytes)
+            finally:
+                response.close()
+        except (requests.ConnectionError, requests.Timeout):
+            self.log.exception(f"Failed to download payload {sha256[:12]}… from {source}")
+            return _DownloadStatus.SOURCE_UNREACHABLE
+        except requests.RequestException:
+            self.log.exception(f"Failed to download payload {sha256[:12]}… from {source}")
+            return _DownloadStatus.FAILED
+
+        if size is None:
+            self.log.warning(f"Payload {sha256[:12]}… does not fit in the {max_bytes} bytes left in quarantine, download stopped.")
+            return _DownloadStatus.TOO_LARGE
+        return size
+
     def _download_and_store(self, client: HttpClient, source: PayloadSource, payload_meta: dict, max_bytes: int) -> _DownloadStatus:
         """
         Download a single payload file, create its database record (or upgrade
@@ -490,9 +512,6 @@ class PayloadExtractionJob(Cronjob):
             self.log.warning(f"Payload {sha256[:12]}… ({listed_size} bytes) does not fit in the {max_bytes} bytes left in quarantine, not downloading it.")
             return _DownloadStatus.TOO_LARGE
 
-        download_url = f"{source.url.rstrip('/')}/api/v1/payloads/download/{locator}"
-        headers = self._build_auth_headers(source)
-
         # The partial file stays inside the quarantine dir, live malware should never sit anywhere else.
         storage = HoneypotPayload._meta.get_field("payload_file").storage  # ty: ignore[unresolved-attribute]
         try:
@@ -504,22 +523,10 @@ class PayloadExtractionJob(Cronjob):
         partial_path = Path(name)
         try:
             with os.fdopen(fd, "wb") as partial:
-                try:
-                    response = client.get(download_url, timeout=self.DOWNLOAD_TIMEOUT, headers=headers, verify=False, stream=True)
-                    try:
-                        size = self._read_limited(response, partial, max_bytes)
-                    finally:
-                        response.close()
-                except (requests.ConnectionError, requests.Timeout):
-                    self.log.exception(f"Failed to download payload {sha256[:12]}… from {source}")
-                    return _DownloadStatus.SOURCE_UNREACHABLE
-                except requests.RequestException:
-                    self.log.exception(f"Failed to download payload {sha256[:12]}… from {source}")
-                    return _DownloadStatus.FAILED
-
-            if size is None:
-                self.log.warning(f"Payload {sha256[:12]}… does not fit in the {max_bytes} bytes left in quarantine, download stopped.")
-                return _DownloadStatus.TOO_LARGE
+                result = self._stream_to_file(client, source, sha256, locator, partial, max_bytes)
+            if isinstance(result, _DownloadStatus):
+                return result
+            size = result
 
             filename = f"{sha256}.vir"
             if storage.file_permissions_mode is not None:
