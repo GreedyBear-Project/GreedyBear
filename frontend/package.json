@@ -28,7 +28,7 @@
     "react-use": "^17.6.1",
     "reactstrap": "^9.2.3",
     "recharts": "^3.11.3",
-    "sass": "^1.109.0",
+    "sass": "^2.3.0",
     "zustand": "^5.1.0"
   },
   "scripts": {
